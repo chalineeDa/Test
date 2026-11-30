@@ -223,14 +223,24 @@
     <div id="cost-error" class="muted small" hidden></div>
     <div class="cost-tiles" id="cost-tiles">
       <div class="tile">
-        <div class="label">ค่าไฟวันนี้</div>
+        <div class="label">ค่าไฟใช้จริงวันนี้</div>
         <div class="value" id="c-today">–</div>
         <div class="meta" id="cm-today">&nbsp;</div>
       </div>
       <div class="tile">
-        <div class="label">ค่าไฟรอบบิลนี้ (ถึงตอนนี้)</div>
+        <div class="label">ค่าไฟใช้จริงรอบนี้</div>
         <div class="value" id="c-month">–</div>
         <div class="meta" id="cm-month">&nbsp;</div>
+      </div>
+      <div class="tile">
+        <div class="label">ค่าบริการรอบนี้</div>
+        <div class="value" id="c-service">–</div>
+        <div class="meta" id="cm-service">&nbsp;</div>
+      </div>
+      <div class="tile">
+        <div class="label">รวมรอบนี้ (ถึงตอนนี้)</div>
+        <div class="value" id="c-total">–</div>
+        <div class="meta" id="cm-total">&nbsp;</div>
       </div>
       <div class="tile">
         <div class="label">ประมาณการทั้งรอบบิล</div>
@@ -238,7 +248,7 @@
         <div class="meta" id="cm-proj">&nbsp;</div>
       </div>
       <div class="tile">
-        <div class="label">เฉลี่ยหน่วยละ (รอบนี้)</div>
+        <div class="label">เฉลี่ยหน่วยละ (ค่าไฟใช้จริง)</div>
         <div class="value" id="c-avg">–</div>
         <div class="meta" id="cm-avg">&nbsp;</div>
       </div>
@@ -263,7 +273,7 @@
       </table>
     </div>
     <div class="card-head">
-      <h2>ค่าไฟรายวัน (บาท)</h2>
+      <h2>ค่าไฟใช้จริงรายวัน (บาท ไม่รวมค่าบริการ)</h2>
       <span class="muted small"><span class="legend-key"><i></i>ครบวัน</span><span class="legend-key"><i class="partial"></i>ไม่ครบวัน / วันนี้</span></span>
     </div>
     <div class="chart" id="chart-cost"></div>
@@ -491,16 +501,13 @@
     return total;
   }
   const tierRate = (cum) => tariff().tiers.find(([upTo]) => cum < upTo)[1];
-  // Cost of `kwh` used on one day, given `before` kWh already used earlier in the month.
-  function dayCost(before, kwh, dim) {
-    const energy = energyCharge(before + kwh) - energyCharge(before);
-    const service = settings.service ? tariff().service / dim : 0;
-    return (energy + settings.ft * kwh + service) * vatMul();
+  // Energy cost (no service charge) of `kwh` used on one day, given `before` kWh
+  // already used earlier in the billing cycle.
+  function dayCost(before, kwh) {
+    return (energyCharge(before + kwh) - energyCharge(before) + settings.ft * kwh) * vatMul();
   }
-  function monthCost(kwh, serviceFraction) {
-    const service = settings.service ? tariff().service * serviceFraction : 0;
-    return (energyCharge(kwh) + settings.ft * kwh + service) * vatMul();
-  }
+  const energyCost = (kwh) => (energyCharge(kwh) + settings.ft * kwh) * vatMul();
+  const serviceCost = (fraction) => settings.service ? tariff().service * fraction * vatMul() : 0;
   const baht = (v) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : `฿${fmt(v, 2)}`;
   const dateFmt = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short" });
   const dayLabel = (iso) => { const [y, m, d] = iso.split("-").map(Number); return dateFmt.format(new Date(y, m - 1, d)); };
@@ -521,7 +528,7 @@
     $("th-unit").textContent = settings.vat ? "รวม VAT (บาท/หน่วย)" : "บาท/หน่วย";
   }
 
-  function renderUnitTable(cycleKwh, serviceShare, total) {
+  function renderUnitTable(cycleKwh, energyPart, serviceShare, total) {
     const t = tariff();
     let prev = 0;
     const rows = t.tiers.map(([upTo, base], i) => {
@@ -538,12 +545,14 @@
         <td class="num">${esc(fmt(used * unitRate(base), 2))}</td>
       </tr>`;
     }).join("");
+    const subtotal = `<tr class="current"><td>ค่าไฟใช้จริง · เฉลี่ยหน่วยละ ${esc(cycleKwh > 0 ? fmt(energyPart / cycleKwh, 2) : "–")} บาท</td><td class="col-detail" colspan="2"></td><td></td>
+      <td class="num">${esc(fmt(cycleKwh, 2))}</td><td class="num">${esc(fmt(energyPart, 2))}</td></tr>`;
     const service = settings.service
       ? `<tr><td>ค่าบริการ ${t.service} บาท/รอบ (คิดตามจำนวนวันที่มีข้อมูล${settings.vat ? " รวม VAT" : ""})</td><td class="col-detail" colspan="2"></td><td colspan="2"></td><td class="num">${esc(fmt(serviceShare, 2))}</td></tr>`
       : "";
-    $("unit-body").innerHTML = rows + service;
-    $("unit-foot").innerHTML = `<tr><td>รวมรอบนี้ · เฉลี่ยหน่วยละ ${esc(cycleKwh > 0 ? fmt(total / cycleKwh, 2) : "–")} บาท</td><td class="col-detail" colspan="2"></td><td></td>
-      <td class="num">${esc(fmt(cycleKwh, 2))}</td><td class="num">${esc(fmt(total, 2))}</td></tr>`;
+    $("unit-body").innerHTML = rows + subtotal + service;
+    $("unit-foot").innerHTML = `<tr><td>รวมทั้งหมด (ค่าไฟ + ค่าบริการ) · เฉลี่ยหน่วยละ ${esc(cycleKwh > 0 ? fmt(total / cycleKwh, 2) : "–")} บาท</td><td class="col-detail" colspan="2"></td><td></td>
+      <td class="num"></td><td class="num">${esc(fmt(total, 2))}</td></tr>`;
   }
 
   function renderCost(s) {
@@ -564,7 +573,7 @@
     const lastDay = new Date(cyc.next.getTime() - 86400000);
     const rangeText = `${dateFmt.format(cyc.start)} – ${dateFmt.format(lastDay)}`;
 
-    $("c-today").textContent = baht(dayCost(beforeToday, todayKwh, cyc.days));
+    $("c-today").textContent = baht(dayCost(beforeToday, todayKwh));
     $("cm-today").textContent = `${fmt(todayKwh, 2)} kWh · ` + (log.today.complete
       ? "ตั้งแต่ 00:00 น."
       : `ตั้งแต่ ${timeFmt.format(log.today.since).slice(0, 5)} น. (ไม่ครบวัน)`);
@@ -573,30 +582,43 @@
     // partial first cycle doesn't bill days we have no readings for.
     const since = log.cycle.complete ? cyc.start : new Date(log.cycle.since);
     const elapsed = Math.max(0, Math.min(cyc.days, (now - since) / 86400000));
-    const cycleCost = monthCost(cycleKwh, elapsed / cyc.days);
-    const energyPart = (energyCharge(cycleKwh) + settings.ft * cycleKwh) * vatMul();
-    const servicePart = cycleCost - energyPart;
+    const energyPart = energyCost(cycleKwh);
+    const servicePart = serviceCost(elapsed / cyc.days);
+    const cycleCost = energyPart + servicePart;
     const sinceText = log.cycle.complete
       ? `${dateFmt.format(cyc.start)} 00:00 น.`
       : `${dateFmt.format(since)} ${timeFmt.format(since).slice(0, 5)} น. (เริ่มเก็บข้อมูล)`;
-    $("c-month").textContent = baht(cycleCost);
-    $("cm-month").innerHTML = `${esc(fmt(cycleKwh, 2))} kWh ตั้งแต่ ${esc(sinceText)}<br>` +
-      `ค่าไฟ ${esc(baht(energyPart))}${settings.service ? ` + ค่าบริการ ${esc(baht(servicePart))} (${esc(fmt(elapsed, 1))} จาก ${cyc.days} วัน)` : ""}<br>` +
-      `รอบบิล ${esc(rangeText)}`;
+
+    $("c-month").textContent = baht(energyPart);
+    $("cm-month").innerHTML = `${esc(fmt(cycleKwh, 2))} kWh ตั้งแต่ ${esc(sinceText)}<br>รอบบิล ${esc(rangeText)}`;
+
+    if (settings.service) {
+      $("c-service").textContent = baht(servicePart);
+      $("cm-service").innerHTML = `${esc(tariff().service.toFixed(2))} บาท/รอบ${settings.vat ? ` (รวม VAT ${esc(baht(serviceCost(1)))})` : ""}<br>` +
+        `คิดแล้ว ${esc(fmt(elapsed, 1))} จาก ${cyc.days} วัน`;
+    } else {
+      $("c-service").textContent = "–";
+      $("cm-service").textContent = "ปิดไว้ในตั้งค่าอัตราค่าไฟ";
+    }
+
+    $("c-total").textContent = baht(cycleCost);
+    $("cm-total").textContent = `ค่าไฟ ${baht(energyPart)} + ค่าบริการ ${baht(servicePart)}`;
 
     const tracked = (now - new Date(log.cycle.since)) / 86400000;
     if (tracked >= 0.5) {
       const projKwh = cycleKwh / tracked * cyc.days;
-      $("c-proj").textContent = baht(monthCost(projKwh, 1));
-      $("cm-proj").textContent = `ประมาณ ${fmt(projKwh, 0)} kWh · เฉลี่ยหน่วยละ ${fmt(monthCost(projKwh, 1) / projKwh, 2)} บาท`;
+      const projEnergy = energyCost(projKwh), projService = serviceCost(1);
+      $("c-proj").textContent = baht(projEnergy + projService);
+      $("cm-proj").innerHTML = `ค่าไฟ ${esc(baht(projEnergy))} + ค่าบริการ ${esc(baht(projService))}<br>ประมาณ ${esc(fmt(projKwh, 0))} kWh`;
     } else {
       $("c-proj").textContent = "–";
       $("cm-proj").textContent = "ต้องเก็บข้อมูลอย่างน้อยครึ่งวัน";
     }
 
     const nextRate = unitRate(tierRate(cycleKwh));
-    $("c-avg").textContent = cycleKwh > 0 ? `฿${fmt(cycleCost / cycleKwh, 2)}` : "–";
-    $("cm-avg").textContent = `หน่วยถัดไปคิดหน่วยละ ${fmt(nextRate, 2)} บาท`;
+    $("c-avg").textContent = cycleKwh > 0 ? `฿${fmt(energyPart / cycleKwh, 2)}` : "–";
+    $("cm-avg").innerHTML = (cycleKwh > 0 ? `รวมค่าบริการ หน่วยละ ${esc(fmt(cycleCost / cycleKwh, 2))} บาท<br>` : "") +
+      `หน่วยถัดไปคิดหน่วยละ ${esc(fmt(nextRate, 2))} บาท`;
 
     const p = s.metrics && s.metrics.power;
     if (p) {
@@ -604,9 +626,8 @@
       $("cm-rate").textContent = `${fmt(p.value / 1000, 2)} kW × หน่วยละ ${fmt(nextRate, 2)} บาท`;
     }
 
-    const serviceShare = settings.service ? servicePart : 0;
     $("unit-cycle-label").textContent = `รอบ ${rangeText}`;
-    renderUnitTable(cycleKwh, serviceShare, cycleCost);
+    renderUnitTable(cycleKwh, energyPart, servicePart, cycleCost);
 
     // Daily costs: the current cycle uses its baseline; older cycles sum the days we have.
     const rows = log.days.slice(-14).map((d) => ({ ...d }));
@@ -623,7 +644,7 @@
         const cs = toIso(c.start);
         before = log.days.filter((x) => x.date >= cs && x.date < r.date).reduce((a, x) => a + x.kwh, 0);
       }
-      r.cost = dayCost(before, r.kwh, c.days);
+      r.cost = dayCost(before, r.kwh);
     }
     costChart.update(rows);
   }
