@@ -93,7 +93,17 @@ def load_config():
         "endpoint": str(get("TUYA_API_ENDPOINT", "https://openapi.tuyaus.com")).strip().rstrip("/"),
         "device_ids": [d.strip() for d in str(ids).split(",") if d.strip()],
         "port": int(get("PORT", 8765)),
+        "host": str(get("HOST", "127.0.0.1")).strip(),
+        "user": str(get("DASHBOARD_USER", "admin")).strip(),
+        "password": str(get("DASHBOARD_PASSWORD", "") or "").strip(),
+        "require_password": str(get("DASHBOARD_REQUIRE_PASSWORD", "")).strip().lower() in ("1", "true", "yes"),
+        # Background logging so daily totals work with no browser open.
+        "log_interval_min": max(1, int(get("LOG_INTERVAL_MINUTES", 10))),
     }
+
+
+def is_placeholder(value):
+    return not value or value.startswith("ใส่") or value.lower().startswith("your_")
 
 
 # --------------------------------------------------------------------------
@@ -412,7 +422,8 @@ class EnergyLog:
             key = today.isoformat()
             dev = self.data.get(did)
             if not dev or dev.get("code") != code:
-                dev = self.data[did] = {"code": code, "days": {}, "months": {}}
+                dev = self.data[did] = {"code": code, "days": {}, "cycles": {}}
+            dev["cycle_day"] = cycle_day
             days = dev["days"]
             new_day = key not in days
 
@@ -507,7 +518,41 @@ class CloudBackend:
         self._spec = {}   # device id -> (expires, spec_map)
         self._snap = {}   # device id -> (fetched_monotonic, snapshot)
         self._lock = threading.Lock()
+        self._info = {}          # device id -> (fetched_monotonic, info)
+        self._shadow_only = set()  # devices whose standard status is always empty
         self.energy = EnergyLog(os.path.join(HERE, "energy_log.json"), self.reading_before)
+
+    # --- background logger -------------------------------------------------
+    def tracked_devices(self):
+        """Devices that have been opened at least once, plus DEVICE_IDS."""
+        ids = list(self.cfg["device_ids"])
+        for did, dev in list(self.energy.data.items()):
+            if did not in ids:
+                ids.append(did)
+        return ids
+
+    def start_background(self):
+        interval = self.cfg["log_interval_min"] * 60
+
+        def next_wake():
+            now = datetime.now()
+            nxt = now + timedelta(seconds=interval)
+            midnight = datetime(now.year, now.month, now.day) + timedelta(days=1, seconds=30)
+            return min(nxt, midnight)  # always read right after midnight
+
+        def loop():
+            time.sleep(5)
+            while True:
+                for did in self.tracked_devices():
+                    cycle_day = (self.energy.data.get(did) or {}).get("cycle_day", 1)
+                    try:
+                        self.snapshot(did, cycle_day)
+                    except Exception as e:
+                        sys.stderr.write(f"[background] {did}: {e}\n")
+                time.sleep(max(5.0, (next_wake() - datetime.now()).total_seconds()))
+
+        threading.Thread(target=loop, name="energy-logger", daemon=True).start()
+        print(f"จดเลขมิเตอร์อัตโนมัติทุก {self.cfg['log_interval_min']} นาที และหลังเที่ยงคืนทุกวัน")
 
     def reading_before(self, did, code, at_ms):
         """Latest cumulative reading in the 6 hours before at_ms, from Tuya report logs."""
@@ -534,9 +579,14 @@ class CloudBackend:
                 return normalize_unit(raw / (10 ** scale) if scale else raw, meta.get("unit", ""))[0]
         return None
 
-    def device_info(self, did):
-        return first_ok(self.client, [(f"/v1.0/devices/{did}", None),
+    def device_info(self, did, max_age=60):
+        cached = self._info.get(did)
+        if cached and time.monotonic() - cached[0] < max_age:
+            return cached[1]
+        info = first_ok(self.client, [(f"/v1.0/devices/{did}", None),
                                       (f"/v1.0/iot-03/devices/{did}", None)])
+        self._info[did] = (time.monotonic(), info)
+        return info
 
     def list_devices(self):
         if self.cfg["device_ids"]:
@@ -609,11 +659,13 @@ class CloudBackend:
         return spec_map
 
     def _status(self, did, info):
-        try:
-            status = first_ok(self.client, [(f"/v1.0/devices/{did}/status", None),
-                                            (f"/v1.0/iot-03/devices/{did}/status", None)])
-        except TuyaError:
-            status = None
+        status = None
+        if did not in self._shadow_only:
+            try:
+                status = first_ok(self.client, [(f"/v1.0/devices/{did}/status", None),
+                                                (f"/v1.0/iot-03/devices/{did}/status", None)])
+            except TuyaError:
+                status = None
         if not status:
             # Standard-instruction status is empty for devices whose DPs aren't
             # mapped; shadow properties return the raw DP codes instead.
@@ -621,6 +673,8 @@ class CloudBackend:
                 shadow = self.client.get(f"/v2.0/cloud/thing/{did}/shadow/properties") or {}
                 status = [{"code": p.get("code"), "value": p.get("value")}
                           for p in shadow.get("properties") or [] if p.get("code")]
+                if status:
+                    self._shadow_only.add(did)  # skip the empty call next time (saves quota)
             except TuyaError:
                 status = None
         if not status and isinstance((info or {}).get("status"), list):
@@ -757,7 +811,32 @@ def make_handler(backend, cfg):
         def _json(self, code, obj):
             self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
+        def _authorized(self):
+            if not cfg["password"]:
+                return True
+            header = self.headers.get("Authorization", "")
+            if header.startswith("Basic "):
+                try:
+                    user, _, pw = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+                except (ValueError, UnicodeDecodeError):
+                    user, pw = "", ""
+                ok_user = hmac.compare_digest(user.encode(), cfg["user"].encode())
+                ok_pw = hmac.compare_digest(pw.encode(), cfg["password"].encode())
+                if ok_user and ok_pw:
+                    return True
+                time.sleep(1)  # slow down guessing
+            body = "ต้องใส่ชื่อผู้ใช้และรหัสผ่าน".encode("utf-8")
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Energy dashboard", charset="UTF-8"')
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+
         def do_GET(self):
+            if not self._authorized():
+                return
             url = urlparse(self.path)
             try:
                 if url.path in ("/", "/index.html", "/dashboard.html"):
@@ -816,8 +895,8 @@ def main():
         backend = DemoBackend()
         print("โหมดสาธิต: ใช้ข้อมูลจำลอง")
     else:
-        if not cfg["access_id"] or not cfg["access_key"]:
-            print("ไม่พบ TUYA_ACCESS_ID / TUYA_ACCESS_KEY\n"
+        if is_placeholder(cfg["access_id"]) or is_placeholder(cfg["access_key"]):
+            print("ยังไม่ได้ใส่ TUYA_ACCESS_ID / TUYA_ACCESS_KEY ใน config.json\n"
                   "  1) คัดลอก config.example.json เป็น config.json\n"
                   "  2) ใส่ Access ID / Access Secret จาก Tuya Developer Platform\n"
                   "  หรือรันด้วย --demo เพื่อดูหน้าตาก่อน")
@@ -825,9 +904,19 @@ def main():
         backend = CloudBackend(cfg)
         print(f"Tuya endpoint: {cfg['endpoint']}")
 
+    public = cfg["host"] not in ("127.0.0.1", "localhost", "::1")
+    if (public or cfg["require_password"]) and not args.demo:
+        if is_placeholder(cfg["password"]) or len(cfg["password"]) < 8:
+            print("ต้องตั้ง DASHBOARD_PASSWORD (อย่างน้อย 8 ตัวอักษร) ใน config.json ก่อนเปิดให้เข้าจากภายนอก")
+            sys.exit(1)
+
+    if isinstance(backend, CloudBackend):
+        backend.start_background()
+
     url = f"http://127.0.0.1:{cfg['port']}/"
-    server = ThreadingHTTPServer(("127.0.0.1", cfg["port"]), make_handler(backend, cfg))
-    print(f"แดชบอร์ดพร้อมแล้วที่ {url}  (กด Ctrl+C เพื่อหยุด)")
+    server = ThreadingHTTPServer((cfg["host"], cfg["port"]), make_handler(backend, cfg))
+    print(f"แดชบอร์ดพร้อมแล้วที่ {url}  (กด Ctrl+C เพื่อหยุด)"
+          + ("  · ต้องใส่รหัสผ่าน" if cfg["password"] else ""))
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

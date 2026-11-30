@@ -1,0 +1,25 @@
+[Unit]
+Description=Tuya energy dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tuyadash
+Group=tuyadash
+WorkingDirectory=/opt/tuya-dashboard
+Environment=PYTHONUNBUFFERED=1
+Environment=DASHBOARD_REQUIRE_PASSWORD=1
+ExecStart=/usr/bin/python3 /opt/tuya-dashboard/dashboard.py --no-browser
+Restart=always
+RestartSec=15
+
+# Hardening: the app only needs to write its own folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tuya-dashboard
+
+[Install]
+WantedBy=multi-user.target
