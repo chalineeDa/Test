@@ -539,7 +539,7 @@
       </tr>`;
     }).join("");
     const service = settings.service
-      ? `<tr><td>ค่าบริการ ${t.service} บาท/รอบ (เฉลี่ยตามวันที่ผ่านไป${settings.vat ? " รวม VAT" : ""})</td><td class="col-detail" colspan="2"></td><td colspan="2"></td><td class="num">${esc(fmt(serviceShare, 2))}</td></tr>`
+      ? `<tr><td>ค่าบริการ ${t.service} บาท/รอบ (คิดตามจำนวนวันที่มีข้อมูล${settings.vat ? " รวม VAT" : ""})</td><td class="col-detail" colspan="2"></td><td colspan="2"></td><td class="num">${esc(fmt(serviceShare, 2))}</td></tr>`
       : "";
     $("unit-body").innerHTML = rows + service;
     $("unit-foot").innerHTML = `<tr><td>รวมรอบนี้ · เฉลี่ยหน่วยละ ${esc(cycleKwh > 0 ? fmt(total / cycleKwh, 2) : "–")} บาท</td><td class="col-detail" colspan="2"></td><td></td>
@@ -569,12 +569,20 @@
       ? "ตั้งแต่ 00:00 น."
       : `ตั้งแต่ ${timeFmt.format(log.today.since).slice(0, 5)} น. (ไม่ครบวัน)`);
 
-    const elapsed = Math.min(cyc.days, (now - cyc.start) / 86400000);
+    // Charge the service fee over the same period the kWh were counted, so a
+    // partial first cycle doesn't bill days we have no readings for.
+    const since = log.cycle.complete ? cyc.start : new Date(log.cycle.since);
+    const elapsed = Math.max(0, Math.min(cyc.days, (now - since) / 86400000));
     const cycleCost = monthCost(cycleKwh, elapsed / cyc.days);
+    const energyPart = (energyCharge(cycleKwh) + settings.ft * cycleKwh) * vatMul();
+    const servicePart = cycleCost - energyPart;
+    const sinceText = log.cycle.complete
+      ? `${dateFmt.format(cyc.start)} 00:00 น.`
+      : `${dateFmt.format(since)} ${timeFmt.format(since).slice(0, 5)} น. (เริ่มเก็บข้อมูล)`;
     $("c-month").textContent = baht(cycleCost);
-    $("cm-month").textContent = `${fmt(cycleKwh, 1)} kWh · ` + (log.cycle.complete
-      ? `รอบ ${rangeText}`
-      : `ตั้งแต่ ${dateFmt.format(new Date(log.cycle.since))} (เริ่มเก็บข้อมูล) · รอบ ${rangeText}`);
+    $("cm-month").innerHTML = `${esc(fmt(cycleKwh, 2))} kWh ตั้งแต่ ${esc(sinceText)}<br>` +
+      `ค่าไฟ ${esc(baht(energyPart))}${settings.service ? ` + ค่าบริการ ${esc(baht(servicePart))} (${esc(fmt(elapsed, 1))} จาก ${cyc.days} วัน)` : ""}<br>` +
+      `รอบบิล ${esc(rangeText)}`;
 
     const tracked = (now - new Date(log.cycle.since)) / 86400000;
     if (tracked >= 0.5) {
@@ -596,7 +604,7 @@
       $("cm-rate").textContent = `${fmt(p.value / 1000, 2)} kW × หน่วยละ ${fmt(nextRate, 2)} บาท`;
     }
 
-    const serviceShare = settings.service ? tariff().service * (elapsed / cyc.days) * vatMul() : 0;
+    const serviceShare = settings.service ? servicePart : 0;
     $("unit-cycle-label").textContent = `รอบ ${rangeText}`;
     renderUnitTable(cycleKwh, serviceShare, cycleCost);
 
