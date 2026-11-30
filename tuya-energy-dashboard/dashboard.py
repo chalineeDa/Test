@@ -50,16 +50,18 @@ FALLBACK_SPEC = {
 }
 
 METRIC_CODES = {
-    "power": ["cur_power", "power", "active_power", "total_power", "power_a", "phase_a.power"],
-    "voltage": ["cur_voltage", "voltage", "voltage_a", "phase_a.voltage"],
-    "current": ["cur_current", "current", "current_a", "phase_a.current"],
-    "energy": ["add_ele", "forward_energy_total", "total_forward_energy", "energy",
-               "energy_forword_a", "energy_forward_a", "forward_energy_a"],
-    "pf": ["power_factor", "power_factor_a", "pf"],
+    "power": ["cur_power", "power", "active_power", "total_power", "p_tot",
+              "power_a", "a_p", "phase_a.power"],
+    "voltage": ["cur_voltage", "voltage", "v", "voltage_a", "phase_a.voltage"],
+    "current": ["cur_current", "current", "current_a", "a_i", "phase_a.current"],
+    "energy": ["add_ele", "forward_energy_total", "total_forward_energy", "fwd_acc_kwh",
+               "energy", "energy_forword_a", "energy_forward_a", "forward_energy_a", "a_fwd_tot"],
+    "energy_rev": ["reverse_energy_total", "rev_acc_kwh", "energy_reverse_a", "a_rev_tot"],
+    "pf": ["power_factor", "power_factor_a", "a_pf", "pf"],
     # Second channel of dual-channel meters.
-    "power_b": ["power_b"],
-    "current_b": ["current_b"],
-    "energy_b": ["energy_forword_b", "energy_forward_b", "forward_energy_b"],
+    "power_b": ["power_b", "b_p"],
+    "current_b": ["current_b", "b_i"],
+    "energy_b": ["energy_forword_b", "energy_forward_b", "forward_energy_b", "b_fwd_tot"],
 }
 PHASE_CODES = ("phase_a", "phase_b", "phase_c")
 SWITCH_CODES = ("switch", "switch_1")
@@ -255,7 +257,7 @@ def normalize_unit(value, unit):
         return value / 1000.0, "A"
     if u == "kw":
         return value * 1000.0, "W"
-    if u == "kwh":
+    if u in ("kwh", "kw.h", "kw·h"):
         return value, "kWh"
     if u in ("v", "w", "a"):
         return value, u.upper()

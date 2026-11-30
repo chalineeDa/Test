@@ -415,10 +415,13 @@
       setValue("v-energy", m.energy.value, m.energy.unit || "kWh", m.energy.value < 100 ? 3 : 2);
       $("m-energy").textContent = m.energy.code === "add_ele"
         ? "รหัส add_ele (บางรุ่นเป็นค่าเพิ่มต่อรอบ ไม่ใช่ยอดรวม)"
-        : `รหัส ${m.energy.code}`;
+        : m.energy_rev
+          ? `ไฟไหลย้อนกลับสะสม ${fmt(m.energy_rev.value, 2)} kWh`
+          : `รหัส ${m.energy.code}`;
     } else { setValue("v-energy"); $("m-energy").textContent = "ไม่มีข้อมูล"; }
 
-    $("tile-b").hidden = !m.power_b;
+    // Hide channel B when no clamp is connected (everything reads zero).
+    $("tile-b").hidden = !m.power_b || (!m.power_b.value && !(m.energy_b && m.energy_b.value));
     if (m.power_b) {
       setValue("v-power-b", m.power_b.value, "W", powerDigits(m.power_b.value));
       $("m-power-b").textContent = [
