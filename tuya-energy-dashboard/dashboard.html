@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>มิเตอร์ไฟบ้าน</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --text: #191919;
+    --text-2: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series: #257de0;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --critical: #dc3c3d;
+    --hover: rgba(11, 11, 11, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series: #338ced;
+      --hover: rgba(255, 255, 255, 0.05);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --series: #338ced;
+    --hover: rgba(255, 255, 255, 0.05);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Leelawadee UI", "Noto Sans Thai", sans-serif;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0; font-weight: 650; }
+  h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  .muted { color: var(--text-2); }
+  .small { font-size: 13px; }
+
+  header.top { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; justify-content: space-between; margin-bottom: 16px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+  select, button {
+    font: inherit; font-size: 14px; color: var(--text);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; min-height: 36px;
+  }
+  select { max-width: 280px; }
+  button { cursor: pointer; }
+  button:hover { background: var(--hover); }
+
+  .banner { border: 1px solid var(--border); border-left: 4px solid var(--warning); background: var(--surface); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 14px; }
+  .banner.demo { border-left-color: var(--series); }
+
+  .statusbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-bottom: 16px; font-size: 13px; color: var(--text-2); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-weight: 500; }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+  .pill.ok .dot { background: var(--good); }
+  .pill.bad .dot { background: var(--critical); }
+  .pill.warn .dot { background: var(--warning); }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .tile .label { font-size: 13px; color: var(--text-2); }
+  .tile .value { font-size: 28px; font-weight: 600; line-height: 1.2; margin-top: 4px; white-space: nowrap; }
+  .tile .value .u { font-size: 15px; font-weight: 500; color: var(--text-2); margin-left: 4px; }
+  .tile .meta { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+  .tile.hero { grid-column: span 2; }
+  .tile.hero .value { font-size: 44px; }
+  @media (max-width: 520px) { .tile.hero { grid-column: 1 / -1; } .tile.hero .value { font-size: 38px; } }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; margin-bottom: 8px; }
+  .chart { position: relative; width: 100%; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart .empty { display: flex; align-items: center; justify-content: center; color: var(--text-2); font-size: 14px; }
+  .tip {
+    position: absolute; pointer-events: none; z-index: 2; display: none;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 13px; white-space: nowrap;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  }
+  .tip b { font-weight: 600; }
+  .tip .muted { font-size: 12px; }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { font-weight: 500; color: var(--text-2); font-size: 13px; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  th.num { text-align: right; }
+  td code { font-size: 13px; }
+  td.raw { color: var(--text-2); font-size: 12px; word-break: break-all; max-width: 260px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  details[open] summary { margin-bottom: 8px; }
+  footer { font-size: 12px; color: var(--text-2); margin-top: 24px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>มิเตอร์ไฟบ้าน</h1>
+      <div id="subtitle" class="muted small">กำลังเชื่อมต่อ…</div>
+    </div>
+    <div class="controls">
+      <label>อุปกรณ์
+        <select id="device" aria-label="เลือกอุปกรณ์"></select>
+      </label>
+      <label>อัปเดตทุก
+        <select id="interval" aria-label="ความถี่ในการอัปเดต">
+          <option value="5">5 วินาที</option>
+          <option value="10" selected>10 วินาที</option>
+          <option value="30">30 วินาที</option>
+          <option value="60">1 นาที</option>
+        </select>
+      </label>
+      <button id="theme" type="button" title="สลับธีม">ธีม: อัตโนมัติ</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <div class="statusbar">
+    <span id="pill" class="pill"><span class="dot"></span><span id="pill-text">รอข้อมูล</span></span>
+    <span id="switch-state"></span>
+    <span id="updated"></span>
+  </div>
+
+  <section class="tiles" aria-label="ค่าปัจจุบัน">
+    <div class="tile hero">
+      <div class="label">กำลังไฟฟ้าขณะนี้</div>
+      <div class="value" id="v-power">–</div>
+      <div class="meta" id="m-power">&nbsp;</div>
+    </div>
+    <div class="tile">
+      <div class="label">แรงดันไฟฟ้า</div>
+      <div class="value" id="v-voltage">–</div>
+      <div class="meta" id="m-voltage">&nbsp;</div>
+    </div>
+    <div class="tile">
+      <div class="label">กระแสไฟฟ้า</div>
+      <div class="value" id="v-current">–</div>
+      <div class="meta" id="m-current">&nbsp;</div>
+    </div>
+    <div class="tile">
+      <div class="label">พลังงานสะสม</div>
+      <div class="value" id="v-energy">–</div>
+      <div class="meta" id="m-energy">&nbsp;</div>
+    </div>
+    <div class="tile" id="tile-pf" hidden>
+      <div class="label">Power factor</div>
+      <div class="value" id="v-pf">–</div>
+      <div class="meta" id="m-pf">&nbsp;</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>กำลังไฟฟ้า (W)</h2>
+      <span class="muted small" id="range-power"></span>
+    </div>
+    <div class="chart" id="chart-power"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>แรงดันไฟฟ้า (V)</h2>
+      <span class="muted small" id="range-voltage"></span>
+    </div>
+    <div class="chart" id="chart-voltage"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>ค่าทั้งหมดที่อุปกรณ์รายงาน</h2>
+      <span class="muted small">ข้อมูลจาก Tuya Cloud</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>รหัส</th><th>ชื่อ</th><th class="num">ค่า</th><th>หน่วย</th><th>ค่าดิบ</th></tr></thead>
+        <tbody id="dp-body"><tr><td colspan="5" class="muted">รอข้อมูล…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details class="card">
+    <summary>ดูข้อมูลกราฟเป็นตาราง (30 จุดล่าสุด)</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>เวลา</th><th class="num">กำลังไฟ (W)</th><th class="num">แรงดัน (V)</th><th class="num">กระแส (A)</th></tr></thead>
+        <tbody id="hist-body"></tbody>
+      </table>
+    </div>
+  </details>
+
+  <footer>
+    ค่าจะเปลี่ยนเมื่ออุปกรณ์ส่งข้อมูลขึ้น Tuya Cloud ปลั๊กหลายรุ่นส่งเฉพาะตอนค่าเปลี่ยนเกินเกณฑ์ ค่าบนหน้านี้จึงอาจไม่ขยับทุกรอบที่ดึง ·
+    แพ็กเกจ Trial มีโควตาจำนวนครั้งเรียก API ต่อเดือน หน้านี้หยุดดึงข้อมูลเองเมื่อสลับไปแท็บอื่น ถ้าเปิดทิ้งไว้นานให้ตั้งเป็น 30 วินาทีหรือ 1 นาที ·
+    ประวัติกราฟเก็บไว้ในเบราว์เซอร์นี้เท่านั้น
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const MAX_POINTS = 720;
+  const $ = (id) => document.getElementById(id);
+  const state = { devices: [], deviceId: null, interval: 10, timer: null, busy: false, history: [], last: null };
+
+  // ---------- storage (best effort) ----------
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
+  };
+
+  // ---------- formatting ----------
+  const nf = (digits) => new Intl.NumberFormat("th-TH", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const fmt = (v, digits) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : nf(digits).format(v);
+  const powerDigits = (w) => Math.abs(w) < 100 ? 1 : 0;
+  const timeFmt = new Intl.DateTimeFormat("th-TH", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const setValue = (id, value, unit, digits) => {
+    $(id).innerHTML = value === undefined ? "–" : `${esc(fmt(value, digits))}<span class="u">${esc(unit)}</span>`;
+  };
+
+  // ---------- api ----------
+  async function api(path) {
+    const r = await fetch(path, { cache: "no-store" });
+    let j;
+    try { j = await r.json(); } catch { throw new Error(`เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ (HTTP ${r.status})`); }
+    if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+
+  function banner(msg, kind) {
+    const b = $("banner");
+    if (!msg) { b.hidden = true; return; }
+    b.hidden = false;
+    b.className = "banner" + (kind ? " " + kind : "");
+    b.textContent = msg;
+  }
+
+  function pill(kind, text) {
+    $("pill").className = "pill " + kind;
+    $("pill-text").textContent = text;
+  }
+
+  // ---------- chart ----------
+  function niceTicks(min, max, count) {
+    if (min === max) { const pad = Math.abs(min) * 0.05 || 1; min -= pad; max += pad; }
+    const raw = (max - min) / count;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const norm = raw / mag;
+    const step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+    const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+    const ticks = [];
+    for (let v = lo; v <= hi + step / 2; v += step) ticks.push(+v.toFixed(10));
+    return ticks;
+  }
+
+  class LineChart {
+    constructor(el, opts) {
+      this.el = el; this.opts = opts; this.points = []; this.hoverX = null;
+      this.tip = document.createElement("div"); this.tip.className = "tip";
+      new ResizeObserver(() => this.render()).observe(el);
+    }
+    update(points) { this.points = points; this.render(); }
+    render() {
+      const { el, opts } = this;
+      const pts = this.points.filter((p) => typeof p[opts.key] === "number");
+      const W = el.clientWidth || 600, H = opts.height;
+      if (pts.length < 2) {
+        el.innerHTML = `<div class="empty" style="height:${H}px">${pts.length ? "รอข้อมูลจุดถัดไป…" : "ยังไม่มีข้อมูล"}</div>`;
+        return;
+      }
+      const m = { l: 52, r: 64, t: 12, b: 26 };
+      const iw = Math.max(10, W - m.l - m.r), ih = H - m.t - m.b;
+      const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+      const vals = pts.map((p) => p[opts.key]);
+      let lo = Math.min(...vals), hi = Math.max(...vals);
+      if (opts.zero) lo = Math.min(0, lo);
+      const ticks = niceTicks(lo, hi, 4);
+      const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+      const x = (t) => m.l + (t1 === t0 ? iw : ((t - t0) / (t1 - t0)) * iw);
+      const y = (v) => m.t + ih - ((v - y0) / (y1 - y0 || 1)) * ih;
+      this.scale = { x, y, pts, m, iw, ih };
+
+      // Break the line where polling paused (tab hidden, errors).
+      const gap = Math.max(state.interval * 3000, 30000);
+      let line = "", area = "", seg = [];
+      const flush = () => {
+        if (!seg.length) return;
+        line += seg.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p[opts.key]).toFixed(1)}`).join("");
+        if (opts.area && seg.length > 1) {
+          const base = y(Math.max(y0, 0)).toFixed(1);
+          area += `M${x(seg[0].t).toFixed(1)},${base}` + seg.map((p) => `L${x(p.t).toFixed(1)},${y(p[opts.key]).toFixed(1)}`).join("") + `L${x(seg[seg.length - 1].t).toFixed(1)},${base}Z`;
+        }
+        seg = [];
+      };
+      pts.forEach((p, i) => { if (i && p.t - pts[i - 1].t > gap) flush(); seg.push(p); });
+      flush();
+
+      const yTicks = ticks.map((v) => `
+        <line x1="${m.l}" x2="${m.l + iw}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/>
+        <text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--text-2)" style="font-variant-numeric:tabular-nums">${esc(fmt(v, opts.tickDigits(ticks)))}</text>`).join("");
+      const nX = Math.max(2, Math.min(6, Math.floor(iw / 110)));
+      let xTicks = "";
+      for (let i = 0; i <= nX; i++) {
+        const t = t0 + ((t1 - t0) * i) / nX;
+        const anchor = i === 0 ? "start" : i === nX ? "end" : "middle";
+        xTicks += `<text x="${x(t)}" y="${H - 6}" text-anchor="${anchor}" font-size="11" fill="var(--text-2)" style="font-variant-numeric:tabular-nums">${esc(timeFmt.format(t))}</text>`;
+      }
+      const lastP = pts[pts.length - 1];
+      const lx = x(lastP.t), ly = y(lastP[opts.key]);
+
+      el.innerHTML = `
+        <svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(opts.label)}">
+          ${yTicks}
+          <line x1="${m.l}" x2="${m.l + iw}" y1="${m.t + ih}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1"/>
+          ${xTicks}
+          ${area ? `<path d="${area}" fill="var(--series)" fill-opacity="0.10"/>` : ""}
+          <path d="${line}" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+          <circle cx="${lx}" cy="${ly}" r="4" fill="var(--series)" stroke="var(--surface)" stroke-width="2"/>
+          <text x="${lx + 10}" y="${ly + 4}" font-size="12" font-weight="600" fill="var(--text)">${esc(fmt(lastP[opts.key], opts.digits(lastP[opts.key])))}</text>
+          <g class="hover" style="display:none">
+            <line class="hx" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1"/>
+            <circle class="hd" r="5" fill="var(--series)" stroke="var(--surface)" stroke-width="2"/>
+          </g>
+          <rect class="hit" x="${m.l}" y="0" width="${iw}" height="${H}" fill="transparent"/>
+        </svg>`;
+      el.appendChild(this.tip);
+      const hit = el.querySelector(".hit");
+      hit.addEventListener("pointermove", (e) => { this.hoverX = e.clientX - el.getBoundingClientRect().left; this.showHover(); });
+      hit.addEventListener("pointerleave", () => { this.hoverX = null; this.showHover(); });
+      this.showHover();
+    }
+    showHover() {
+      const g = this.el.querySelector(".hover");
+      if (!g || !this.scale) return;
+      if (this.hoverX === null) { g.style.display = "none"; this.tip.style.display = "none"; return; }
+      const { x, y, pts } = this.scale, key = this.opts.key;
+      let best = pts[0], bd = Infinity;
+      for (const p of pts) { const d = Math.abs(x(p.t) - this.hoverX); if (d < bd) { bd = d; best = p; } }
+      const px = x(best.t), py = y(best[key]);
+      g.style.display = "";
+      g.querySelector(".hx").setAttribute("x1", px); g.querySelector(".hx").setAttribute("x2", px);
+      g.querySelector(".hd").setAttribute("cx", px); g.querySelector(".hd").setAttribute("cy", py);
+      this.tip.innerHTML = `<b>${esc(fmt(best[key], this.opts.digits(best[key])))} ${esc(this.opts.unit)}</b><div class="muted">${esc(timeFmt.format(best.t))}</div>`;
+      this.tip.style.display = "block";
+      const tw = this.tip.offsetWidth, cw = this.el.clientWidth;
+      let left = px + 12; if (left + tw > cw) left = px - tw - 12;
+      this.tip.style.left = Math.max(0, left) + "px";
+      this.tip.style.top = Math.max(0, py - 44) + "px";
+    }
+  }
+
+  const tickDigits = (ticks) => { const s = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : 1; return s >= 1 ? 0 : s >= 0.1 ? 1 : 2; };
+  const powerChart = new LineChart($("chart-power"), { key: "p", unit: "W", label: "กราฟกำลังไฟฟ้า", height: 240, area: true, zero: true, digits: powerDigits, tickDigits });
+  const voltChart = new LineChart($("chart-voltage"), { key: "v", unit: "V", label: "กราฟแรงดันไฟฟ้า", height: 170, area: false, zero: false, digits: () => 1, tickDigits });
+
+  // ---------- render ----------
+  function renderSnapshot(s) {
+    const d = s.device || {};
+    const m = s.metrics || {};
+    $("subtitle").textContent = [d.name, d.product_name].filter(Boolean).join(" · ") || "อุปกรณ์";
+    if (d.online) pill("ok", "ออนไลน์"); else pill("bad", "ออฟไลน์");
+    $("updated").textContent = "อัปเดตล่าสุด " + timeFmt.format(s.fetched_at);
+    $("switch-state").textContent = m.switch ? `สวิตช์: ${m.switch.value ? "เปิด" : "ปิด"}` : "";
+
+    if (m.power) {
+      setValue("v-power", m.power.value, "W", powerDigits(m.power.value));
+      const ps = state.history.map((p) => p.p).filter((v) => typeof v === "number");
+      $("m-power").textContent = ps.length > 1
+        ? `สูงสุด ${fmt(Math.max(...ps), 0)} W · เฉลี่ย ${fmt(ps.reduce((a, b) => a + b, 0) / ps.length, 0)} W ในช่วงที่แสดง`
+        : `รหัส ${m.power.code}`;
+    } else { setValue("v-power"); $("m-power").textContent = "อุปกรณ์นี้ไม่รายงานกำลังไฟ"; }
+
+    if (m.voltage) { setValue("v-voltage", m.voltage.value, "V", 1); $("m-voltage").textContent = `รหัส ${m.voltage.code}`; }
+    else { setValue("v-voltage"); $("m-voltage").textContent = "ไม่มีข้อมูล"; }
+
+    if (m.current) { setValue("v-current", m.current.value, "A", m.current.value < 10 ? 2 : 1); $("m-current").textContent = `รหัส ${m.current.code}`; }
+    else { setValue("v-current"); $("m-current").textContent = "ไม่มีข้อมูล"; }
+
+    if (m.energy) {
+      setValue("v-energy", m.energy.value, m.energy.unit || "kWh", m.energy.value < 100 ? 3 : 2);
+      $("m-energy").textContent = m.energy.code === "add_ele"
+        ? "รหัส add_ele (บางรุ่นเป็นค่าเพิ่มต่อรอบ ไม่ใช่ยอดรวม)"
+        : `รหัส ${m.energy.code}`;
+    } else { setValue("v-energy"); $("m-energy").textContent = "ไม่มีข้อมูล"; }
+
+    $("tile-pf").hidden = !m.pf;
+    if (m.pf) { setValue("v-pf", m.pf.value, "", 2); $("m-pf").textContent = `รหัส ${m.pf.code}`; }
+
+    $("dp-body").innerHTML = (s.status || []).map((r) => {
+      const isNum = typeof r.value === "number";
+      const shown = isNum ? new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 }).format(r.value) : r.value;
+      const raw = typeof r.raw === "object" ? JSON.stringify(r.raw) : r.raw;
+      return `<tr><td><code>${esc(r.code)}</code></td><td>${esc(r.name)}</td><td class="${isNum ? "num" : ""}">${esc(shown)}</td><td>${esc(r.unit)}</td><td class="raw">${esc(raw)}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="muted">อุปกรณ์ไม่ได้รายงานค่าใดๆ</td></tr>`;
+  }
+
+  function renderHistory() {
+    powerChart.update(state.history);
+    voltChart.update(state.history);
+    const h = state.history;
+    const span = h.length > 1 ? Math.round((h[h.length - 1].t - h[0].t) / 60000) : 0;
+    const label = h.length > 1 ? `${h.length} จุด · ย้อนหลังประมาณ ${span} นาที` : "";
+    $("range-power").textContent = label;
+    $("range-voltage").textContent = label;
+    $("hist-body").innerHTML = h.slice(-30).reverse().map((p) =>
+      `<tr><td>${esc(timeFmt.format(p.t))}</td><td class="num">${esc(fmt(p.p, 1))}</td><td class="num">${esc(fmt(p.v, 1))}</td><td class="num">${esc(fmt(p.i, 3))}</td></tr>`
+    ).join("") || `<tr><td colspan="4" class="muted">ยังไม่มีข้อมูล</td></tr>`;
+  }
+
+  // ---------- polling ----------
+  async function poll() {
+    if (!state.deviceId || state.busy) return;
+    state.busy = true;
+    try {
+      const s = await api("/api/device?id=" + encodeURIComponent(state.deviceId));
+      const m = s.metrics || {};
+      const point = { t: s.fetched_at, p: m.power?.value, v: m.voltage?.value, i: m.current?.value };
+      const last = state.history[state.history.length - 1];
+      if (!last || last.t !== point.t) {
+        state.history.push(point);
+        if (state.history.length > MAX_POINTS) state.history.splice(0, state.history.length - MAX_POINTS);
+        store.set("hist:" + state.deviceId, state.history);
+      }
+      renderSnapshot(s);
+      renderHistory();
+      if (!state.demo) banner(null);
+    } catch (e) {
+      pill("warn", "ดึงข้อมูลไม่ได้");
+      banner("ดึงข้อมูลไม่สำเร็จ: " + e.message);
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function schedule() {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(async () => {
+      if (!document.hidden) await poll();
+      schedule();
+    }, state.interval * 1000);
+  }
+
+  function selectDevice(id) {
+    state.deviceId = id;
+    store.set("device", id);
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    state.history = (store.get("hist:" + id, []) || []).filter((p) => p && p.t > cutoff);
+    renderHistory();
+    poll();
+    schedule();
+  }
+
+  // ---------- theme ----------
+  const themes = ["auto", "light", "dark"];
+  const themeLabel = { auto: "อัตโนมัติ", light: "สว่าง", dark: "มืด" };
+  function applyTheme(t) {
+    if (t === "auto") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    $("theme").textContent = "ธีม: " + themeLabel[t];
+    store.set("theme", t);
+    powerChart.render(); voltChart.render();
+  }
+  $("theme").addEventListener("click", () => {
+    const cur = store.get("theme", "auto");
+    applyTheme(themes[(themes.indexOf(cur) + 1) % themes.length]);
+  });
+
+  // ---------- init ----------
+  async function init() {
+    applyTheme(store.get("theme", "auto"));
+    state.interval = Number(store.get("interval", 10)) || 10;
+    $("interval").value = String(state.interval);
+    $("interval").addEventListener("change", (e) => { state.interval = Number(e.target.value); store.set("interval", state.interval); schedule(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+
+    try {
+      const cfg = await api("/api/config");
+      state.demo = cfg.demo;
+      if (cfg.demo) banner("โหมดสาธิต: ตัวเลขทั้งหมดเป็นข้อมูลจำลอง รัน dashboard.py โดยไม่ใส่ --demo เพื่อดูข้อมูลจริง", "demo");
+
+      const { devices } = await api("/api/devices");
+      const rank = (d) => d.category === "zndb" ? 2 : d.meter_like ? 1 : 0;
+      state.devices = devices.slice().sort((a, b) => (rank(b) - rank(a)) || a.name.localeCompare(b.name, "th"));
+      if (!state.devices.length) { banner("ไม่พบอุปกรณ์ในโปรเจกต์ Tuya ตรวจว่าทำ Link App Account แล้ว"); pill("warn", "ไม่พบอุปกรณ์"); return; }
+
+      const sel = $("device");
+      sel.innerHTML = state.devices.map((d) =>
+        `<option value="${esc(d.id)}">${esc(d.name)}${d.meter_like ? "" : " (อาจไม่วัดไฟ)"}${d.online ? "" : " · ออฟไลน์"}</option>`).join("");
+      sel.addEventListener("change", (e) => selectDevice(e.target.value));
+
+      const saved = store.get("device", null);
+      const pick = state.devices.find((d) => d.id === saved) || state.devices[0];
+      sel.value = pick.id;
+      selectDevice(pick.id);
+    } catch (e) {
+      pill("warn", "เชื่อมต่อไม่ได้");
+      $("subtitle").textContent = "เชื่อมต่อไม่สำเร็จ";
+      banner("เริ่มต้นไม่สำเร็จ: " + e.message);
+    }
+  }
+  init();
+})();
+</script>
+</body>
+</html>

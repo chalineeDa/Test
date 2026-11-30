@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""
+Tuya / Smart Life energy meter dashboard - local server.
+
+Signs requests to the Tuya Cloud OpenAPI with your Access ID / Secret and
+serves dashboard.html at http://127.0.0.1:8765 . The secret never leaves
+this process; the browser only talks to this local server.
+
+Standard library only:  uv run dashboard.py   (or: python dashboard.py)
+Demo data, no keys:     uv run dashboard.py --demo
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import math
+import os
+import random
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Smallest gap between two cloud fetches for the same device. Several browser
+# tabs share one fetch, which protects the Trial API-call quota.
+MIN_FETCH_SECONDS = 3
+SPEC_TTL_SECONDS = 3600
+
+# Tuya categories that usually measure power: socket, power strip,
+# DIN-rail energy meter, breaker.
+METER_CATEGORIES = {"cz", "pc", "zndb", "dlq"}
+
+# Used only when the device specification can't be read.
+FALLBACK_SPEC = {
+    "cur_power": {"unit": "W", "scale": 1},
+    "cur_voltage": {"unit": "V", "scale": 1},
+    "cur_current": {"unit": "mA", "scale": 0},
+    "add_ele": {"unit": "kWh", "scale": 3},
+    "forward_energy_total": {"unit": "kWh", "scale": 2},
+    "reverse_energy_total": {"unit": "kWh", "scale": 2},
+}
+
+METRIC_CODES = {
+    "power": ["cur_power", "power", "active_power", "total_power", "phase_a.power"],
+    "voltage": ["cur_voltage", "voltage", "phase_a.voltage"],
+    "current": ["cur_current", "current", "phase_a.current"],
+    "energy": ["add_ele", "forward_energy_total", "total_forward_energy", "energy"],
+    "pf": ["power_factor", "pf"],
+}
+PHASE_CODES = ("phase_a", "phase_b", "phase_c")
+SWITCH_CODES = ("switch", "switch_1")
+
+
+# --------------------------------------------------------------------------
+# Config
+# --------------------------------------------------------------------------
+
+def load_config():
+    cfg = {}
+    path = os.path.join(HERE, "config.json")
+    if os.path.exists(path):
+        # utf-8-sig: Notepad may save with a BOM.
+        with open(path, encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+
+    def get(key, default=None):
+        return os.environ.get(key) or cfg.get(key) or default
+
+    ids = get("DEVICE_IDS", "")
+    if isinstance(ids, list):
+        ids = ",".join(ids)
+    return {
+        "access_id": (get("TUYA_ACCESS_ID") or "").strip(),
+        "access_key": (get("TUYA_ACCESS_KEY") or "").strip(),
+        "endpoint": str(get("TUYA_API_ENDPOINT", "https://openapi.tuyaus.com")).strip().rstrip("/"),
+        "device_ids": [d.strip() for d in str(ids).split(",") if d.strip()],
+        "port": int(get("PORT", 8765)),
+    }
+
+
+# --------------------------------------------------------------------------
+# Tuya Cloud client (HMAC-SHA256 request signing)
+# --------------------------------------------------------------------------
+
+class TuyaError(Exception):
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code
+
+
+class TuyaClient:
+    def __init__(self, access_id, access_key, endpoint):
+        self.access_id = access_id
+        self.access_key = access_key
+        self.endpoint = endpoint
+        self._token = None
+        self._token_exp = 0.0
+        self._lock = threading.Lock()
+
+    def _headers(self, method, url_path, body, token):
+        t = str(int(time.time() * 1000))
+        nonce = uuid.uuid4().hex
+        string_to_sign = "\n".join([method, hashlib.sha256(body).hexdigest(), "", url_path])
+        message = self.access_id + (token or "") + t + nonce + string_to_sign
+        sign = hmac.new(self.access_key.encode(), message.encode(), hashlib.sha256).hexdigest().upper()
+        headers = {
+            "client_id": self.access_id,
+            "sign": sign,
+            "t": t,
+            "nonce": nonce,
+            "sign_method": "HMAC-SHA256",
+            "Content-Type": "application/json",
+        }
+        if token:
+            headers["access_token"] = token
+        return headers
+
+    def _raw(self, method, path, query, token):
+        url_path = path
+        if query:
+            url_path += "?" + "&".join(f"{k}={query[k]}" for k in sorted(query))
+        body = b""
+        req = Request(self.endpoint + url_path, data=body or None, method=method,
+                      headers=self._headers(method, url_path, body, token))
+        try:
+            with urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except HTTPError as e:
+            text = e.read().decode("utf-8", "replace")[:300]
+            raise TuyaError(f"HTTP {e.code} จาก Tuya: {text}")
+        except URLError as e:
+            raise TuyaError(f"เชื่อมต่อ {self.endpoint} ไม่ได้: {e.reason}")
+
+    def token(self, force=False):
+        with self._lock:
+            if not force and self._token and time.time() < self._token_exp - 60:
+                return self._token
+            data = self._raw("GET", "/v1.0/token", {"grant_type": "1"}, None)
+            if not data.get("success"):
+                raise TuyaError(
+                    f"ขอ token ไม่สำเร็จ: {data.get('msg')} (code {data.get('code')}) "
+                    "- ตรวจ Access ID / Secret และ TUYA_API_ENDPOINT ว่าตรงกับ Data Center",
+                    data.get("code"))
+            result = data["result"]
+            self._token = result["access_token"]
+            self._token_exp = time.time() + int(result.get("expire_time", 7200))
+            return self._token
+
+    def get(self, path, query=None):
+        for attempt in range(2):
+            data = self._raw("GET", path, query, self.token(force=attempt == 1))
+            if data.get("success"):
+                return data.get("result")
+            # 1010/1011: token invalid or expired - refresh once and retry.
+            if data.get("code") in (1010, 1011) and attempt == 0:
+                continue
+            raise TuyaError(f"{data.get('msg')} (code {data.get('code')}) at {path}", data.get("code"))
+        raise TuyaError("token ใช้ไม่ได้")
+
+
+def first_ok(client, calls):
+    last = None
+    for path, query in calls:
+        try:
+            return client.get(path, query)
+        except TuyaError as e:
+            last = e
+    raise last
+
+
+# --------------------------------------------------------------------------
+# Data shaping
+# --------------------------------------------------------------------------
+
+def norm_device(d):
+    did = d.get("id") or d.get("device_id") or ""
+    category = d.get("category") or ""
+    online = d.get("online")
+    if online is None:
+        online = d.get("isOnline")
+    return {
+        "id": did,
+        "name": d.get("name") or d.get("customName") or did,
+        "category": category,
+        "product_name": d.get("product_name") or d.get("productName") or "",
+        "online": bool(online),
+        "meter_like": category in METER_CATEGORIES,
+    }
+
+
+def parse_spec(spec):
+    out = {}
+    if not isinstance(spec, dict):
+        return out
+    for item in (spec.get("status") or []) + (spec.get("functions") or []):
+        code = item.get("code")
+        if not code or code in out:
+            continue
+        values = item.get("values") or {}
+        if isinstance(values, str):
+            try:
+                values = json.loads(values)
+            except ValueError:
+                values = {}
+        try:
+            scale = int(values.get("scale") or 0)
+        except (TypeError, ValueError):
+            scale = 0
+        out[code] = {"type": item.get("type", ""), "unit": values.get("unit", "") or "",
+                     "scale": scale, "name": item.get("name", "") or ""}
+    return out
+
+
+def normalize_unit(value, unit):
+    """Bring current to A, power to W; leave the rest alone."""
+    u = (unit or "").strip().lower()
+    if u == "ma":
+        return value / 1000.0, "A"
+    if u == "kw":
+        return value * 1000.0, "W"
+    if u == "kwh":
+        return value, "kWh"
+    if u in ("v", "w", "a"):
+        return value, u.upper()
+    return value, unit or ""
+
+
+def decode_phase(raw_b64):
+    """DIN-rail meters (zndb) report phase_x as base64: V(2B)/10, A(3B)/1000, kW(3B)/1000."""
+    try:
+        raw = base64.b64decode(raw_b64)
+    except (ValueError, TypeError):
+        return None
+    if len(raw) < 8:
+        return None
+    return {
+        "voltage": int.from_bytes(raw[0:2], "big") / 10.0,
+        "current": int.from_bytes(raw[2:5], "big") / 1000.0,
+        "power": float(int.from_bytes(raw[5:8], "big")),  # kW/1000 == W
+    }
+
+
+def build_snapshot(info, spec_map, status):
+    rows, values = [], {}
+    for item in status or []:
+        code, raw = item.get("code"), item.get("value")
+        meta = spec_map.get(code) or FALLBACK_SPEC.get(code) or {}
+        unit, scale = meta.get("unit", ""), meta.get("scale", 0)
+        value, shown = raw, raw
+
+        if code in PHASE_CODES and isinstance(raw, str):
+            phase = decode_phase(raw)
+            if phase:
+                for k, v in phase.items():
+                    values[f"{code}.{k}"] = (v, {"voltage": "V", "current": "A", "power": "W"}[k], code)
+                shown = f"{phase['voltage']:.1f} V · {phase['current']:.3f} A · {phase['power']:.0f} W"
+                unit = ""
+        elif isinstance(raw, bool):
+            shown = "เปิด" if raw else "ปิด"
+        elif isinstance(raw, (int, float)):
+            value = raw / (10 ** scale) if scale else raw
+            value, unit = normalize_unit(value, unit)
+            values[code] = (value, unit, code)
+            shown = value
+
+        rows.append({"code": code, "name": meta.get("name", ""), "value": shown,
+                     "unit": unit, "raw": raw})
+
+    metrics = {}
+    for metric, codes in METRIC_CODES.items():
+        for code in codes:
+            if code in values:
+                v, unit, src = values[code]
+                metrics[metric] = {"value": v, "unit": unit, "code": src}
+                break
+    for code in SWITCH_CODES:
+        hit = next((r for r in rows if r["code"] == code and isinstance(r["raw"], bool)), None)
+        if hit:
+            metrics["switch"] = {"value": hit["raw"], "code": code}
+            break
+
+    return {"device": norm_device(info or {}), "metrics": metrics, "status": rows,
+            "fetched_at": int(time.time() * 1000)}
+
+
+# --------------------------------------------------------------------------
+# Backends
+# --------------------------------------------------------------------------
+
+class CloudBackend:
+    demo = False
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.client = TuyaClient(cfg["access_id"], cfg["access_key"], cfg["endpoint"])
+        self._spec = {}   # device id -> (expires, spec_map)
+        self._snap = {}   # device id -> (fetched_monotonic, snapshot)
+        self._lock = threading.Lock()
+
+    def device_info(self, did):
+        return first_ok(self.client, [(f"/v1.0/devices/{did}", None),
+                                      (f"/v1.0/iot-03/devices/{did}", None)])
+
+    def list_devices(self):
+        if self.cfg["device_ids"]:
+            out = []
+            for did in self.cfg["device_ids"]:
+                try:
+                    out.append(norm_device(self.device_info(did)))
+                except TuyaError:
+                    out.append(norm_device({"id": did}))
+            return out
+
+        errors = []
+        try:
+            devices, last = [], None
+            for _ in range(20):
+                q = {"size": "100"}
+                if last:
+                    q["last_row_key"] = last
+                r = self.client.get("/v1.0/iot-01/associated-users/devices", q) or {}
+                devices += r.get("devices") or []
+                last = r.get("last_row_key")
+                if not r.get("has_more") or not last:
+                    break
+            if devices:
+                return dedupe([norm_device(d) for d in devices])
+            errors.append("associated-users: ไม่พบอุปกรณ์")
+        except TuyaError as e:
+            errors.append(str(e))
+
+        try:
+            devices, last_id = [], None
+            for _ in range(20):
+                q = {"page_size": "20"}
+                if last_id:
+                    q["last_id"] = last_id
+                r = self.client.get("/v2.0/cloud/thing/device", q)
+                batch = r if isinstance(r, list) else ((r or {}).get("list") or (r or {}).get("devices") or [])
+                devices += batch
+                if len(batch) < 20:
+                    break
+                last_id = batch[-1].get("id")
+            if devices:
+                return dedupe([norm_device(d) for d in devices])
+            errors.append("cloud/thing: ไม่พบอุปกรณ์")
+        except TuyaError as e:
+            errors.append(str(e))
+
+        raise TuyaError("ดึงรายการอุปกรณ์ไม่ได้ (" + " | ".join(errors) +
+                        ") - ลองใส่ DEVICE_IDS ใน config.json")
+
+    def _spec_map(self, did):
+        now = time.time()
+        cached = self._spec.get(did)
+        if cached and cached[0] > now:
+            return cached[1]
+        try:
+            spec = first_ok(self.client, [(f"/v1.0/devices/{did}/specifications", None),
+                                          (f"/v1.0/iot-03/devices/{did}/specification", None)])
+            spec_map = parse_spec(spec)
+        except TuyaError:
+            spec_map = {}
+        self._spec[did] = (now + SPEC_TTL_SECONDS, spec_map)
+        return spec_map
+
+    def snapshot(self, did):
+        with self._lock:
+            cached = self._snap.get(did)
+            if cached and time.monotonic() - cached[0] < MIN_FETCH_SECONDS:
+                return cached[1]
+            info = self.device_info(did)
+            status = first_ok(self.client, [(f"/v1.0/devices/{did}/status", None),
+                                            (f"/v1.0/iot-03/devices/{did}/status", None)])
+            snap = build_snapshot(info, self._spec_map(did), status)
+            self._snap[did] = (time.monotonic(), snap)
+            return snap
+
+
+class DemoBackend:
+    """Fake meter and plug so the page can be tried without keys."""
+    demo = True
+
+    def __init__(self):
+        self._energy = {"demo-meter": 1234.567, "demo-plug": 12.345}
+        self._last = {}
+
+    def list_devices(self):
+        return [
+            {"id": "demo-meter", "name": "มิเตอร์ไฟบ้าน (สาธิต)", "category": "zndb",
+             "product_name": "Demo DIN-rail meter", "online": True, "meter_like": True},
+            {"id": "demo-plug", "name": "ปลั๊กตู้เย็น (สาธิต)", "category": "cz",
+             "product_name": "Demo smart plug", "online": True, "meter_like": True},
+        ]
+
+    def snapshot(self, did):
+        now = time.time()
+        base = 850 if did == "demo-meter" else 95
+        swing = 420 if did == "demo-meter" else 60
+        power = max(0.0, base + swing * math.sin(now / 90) + random.gauss(0, base * 0.04))
+        if did == "demo-meter" and random.random() < 0.08:
+            power += random.uniform(800, 1600)  # kettle / microwave burst
+        voltage = 229 + 2.5 * math.sin(now / 300) + random.gauss(0, 0.6)
+        current = power / voltage
+        self._energy[did] += power * (now - self._last.get(did, now)) / 3_600_000
+        self._last[did] = now
+        if did == "demo-meter":
+            status = [
+                {"code": "forward_energy_total", "value": int(self._energy[did] * 100)},
+                {"code": "phase_a", "value": base64.b64encode(
+                    int(voltage * 10).to_bytes(2, "big") + int(current * 1000).to_bytes(3, "big")
+                    + int(power).to_bytes(3, "big")).decode()},
+                {"code": "switch", "value": True},
+            ]
+            spec = {"forward_energy_total": {"unit": "kWh", "scale": 2, "name": "Total forward energy"}}
+        else:
+            status = [
+                {"code": "switch_1", "value": True},
+                {"code": "cur_power", "value": int(power * 10)},
+                {"code": "cur_voltage", "value": int(voltage * 10)},
+                {"code": "cur_current", "value": int(current * 1000)},
+                {"code": "add_ele", "value": int(self._energy[did] * 1000)},
+                {"code": "countdown_1", "value": 0},
+            ]
+            spec = {}
+        info = next(d for d in self.list_devices() if d["id"] == did)
+        return build_snapshot(info, spec, status)
+
+
+def dedupe(devices):
+    seen, out = set(), []
+    for d in devices:
+        if d["id"] and d["id"] not in seen:
+            seen.add(d["id"])
+            out.append(d)
+    return out
+
+
+# --------------------------------------------------------------------------
+# HTTP server
+# --------------------------------------------------------------------------
+
+def make_handler(backend, cfg):
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, code, body, ctype):
+            data = body if isinstance(body, bytes) else body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _json(self, code, obj):
+            self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            try:
+                if url.path in ("/", "/index.html", "/dashboard.html"):
+                    with open(os.path.join(HERE, "dashboard.html"), "rb") as f:
+                        self._send(200, f.read(), "text/html; charset=utf-8")
+                elif url.path == "/api/config":
+                    self._json(200, {"demo": backend.demo,
+                                     "endpoint": None if backend.demo else cfg["endpoint"],
+                                     "min_interval": MIN_FETCH_SECONDS})
+                elif url.path == "/api/devices":
+                    self._json(200, {"devices": backend.list_devices()})
+                elif url.path == "/api/device":
+                    did = (parse_qs(url.query).get("id") or [""])[0].strip()
+                    if not did:
+                        self._json(400, {"error": "ต้องระบุ id"})
+                    else:
+                        self._json(200, backend.snapshot(did))
+                else:
+                    self._json(404, {"error": "not found"})
+            except TuyaError as e:
+                self._json(502, {"error": str(e), "code": e.code})
+            except Exception as e:  # keep the server alive, report to the page
+                self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+        def log_message(self, fmt, *args):
+            if len(args) > 1 and str(args[1])[:1] in ("4", "5"):
+                sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Tuya energy meter dashboard")
+    ap.add_argument("--demo", action="store_true", help="ใช้ข้อมูลสาธิต ไม่ต้องมีคีย์")
+    ap.add_argument("--port", type=int, help="พอร์ต (ค่าเริ่มต้น 8765)")
+    ap.add_argument("--no-browser", action="store_true", help="ไม่ต้องเปิดเบราว์เซอร์อัตโนมัติ")
+    args = ap.parse_args()
+
+    cfg = load_config()
+    if args.port:
+        cfg["port"] = args.port
+
+    if args.demo:
+        backend = DemoBackend()
+        print("โหมดสาธิต: ใช้ข้อมูลจำลอง")
+    else:
+        if not cfg["access_id"] or not cfg["access_key"]:
+            print("ไม่พบ TUYA_ACCESS_ID / TUYA_ACCESS_KEY\n"
+                  "  1) คัดลอก config.example.json เป็น config.json\n"
+                  "  2) ใส่ Access ID / Access Secret จาก Tuya Developer Platform\n"
+                  "  หรือรันด้วย --demo เพื่อดูหน้าตาก่อน")
+            sys.exit(1)
+        backend = CloudBackend(cfg)
+        print(f"Tuya endpoint: {cfg['endpoint']}")
+
+    url = f"http://127.0.0.1:{cfg['port']}/"
+    server = ThreadingHTTPServer(("127.0.0.1", cfg["port"]), make_handler(backend, cfg))
+    print(f"แดชบอร์ดพร้อมแล้วที่ {url}  (กด Ctrl+C เพื่อหยุด)")
+    if not args.no_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nหยุดแล้ว")
+
+
+if __name__ == "__main__":
+    main()

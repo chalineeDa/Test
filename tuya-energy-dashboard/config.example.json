@@ -1,0 +1,6 @@
+{
+  "TUYA_ACCESS_ID": "ใส่ Access ID",
+  "TUYA_ACCESS_KEY": "ใส่ Access Secret",
+  "TUYA_API_ENDPOINT": "https://openapi.tuyaus.com",
+  "DEVICE_IDS": ""
+}
