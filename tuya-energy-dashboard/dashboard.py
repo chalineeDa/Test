@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -326,6 +327,155 @@ def build_snapshot(info, spec_map, status):
 # Backends
 # --------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------
+# Daily energy log (for the electricity-cost panel)
+# --------------------------------------------------------------------------
+
+COMPLETE_SOURCES = ("cloud", "midnight")
+
+
+def midnight_ms(d):
+    return int(datetime(d.year, d.month, d.day).timestamp() * 1000)
+
+
+class EnergyLog:
+    """
+    Remembers the cumulative energy reading at the start of each day, so the
+    page can show kWh per day and per month. A day's start is "midnight" when
+    the dashboard was running at midnight, "cloud" when read back from Tuya's
+    report logs, otherwise "local" (first reading seen that day: partial day).
+    """
+
+    def __init__(self, path, baseline_fn=None):
+        self.path = path
+        self.baseline_fn = baseline_fn
+        self.data = {}
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    self.data = json.load(f)
+            except (OSError, ValueError):
+                self.data = {}
+        self._lock = threading.Lock()
+        self._last_save = 0.0
+        self._tried = {}
+
+    def _save(self, force=False):
+        if not self.path or (not force and time.monotonic() - self._last_save < 60):
+            return
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.path)
+            self._last_save = time.monotonic()
+        except OSError:
+            pass
+
+    def _cloud_value(self, did, code, at_ms, key):
+        """Ask Tuya for the reading just before at_ms; retry at most every 30 min."""
+        if not self.baseline_fn:
+            return None
+        last = self._tried.get((did, key))
+        if last and time.monotonic() - last < 1800:
+            return None
+        self._tried[(did, key)] = time.monotonic()
+        try:
+            return self.baseline_fn(did, code, at_ms)
+        except Exception:
+            return None
+
+    def record(self, did, code, value):
+        with self._lock:
+            now = datetime.now()
+            today = now.date()
+            now_ms = int(now.timestamp() * 1000)
+            key = today.isoformat()
+            dev = self.data.get(did)
+            if not dev or dev.get("code") != code:
+                dev = self.data[did] = {"code": code, "days": {}, "months": {}}
+            days = dev["days"]
+            new_day = key not in days
+
+            if new_day:
+                near_midnight = now_ms - midnight_ms(today) < 15 * 60 * 1000
+                days[key] = {"start": value, "start_t": now_ms,
+                             "start_src": "midnight" if near_midnight else "local"}
+            day = days[key]
+            if value < day["start"]:  # meter was cleared
+                day.update(start=value, start_t=now_ms, start_src="local")
+            day.update(last=value, last_t=now_ms)
+
+            if day["start_src"] == "local":
+                v = self._cloud_value(did, code, midnight_ms(today), "day:" + key)
+                if v is not None and v <= value:
+                    day.update(start=v, start_t=midnight_ms(today), start_src="cloud")
+
+            # Month baseline.
+            first = today.replace(day=1)
+            mkey = first.strftime("%Y-%m")
+            months = dev.setdefault("months", {})
+            mstart = months.get(mkey)
+            first_day = days.get(first.isoformat())
+            if first_day and first_day["start_src"] in COMPLETE_SOURCES:
+                mstart = {"value": first_day["start"], "t": first_day["start_t"], "src": first_day["start_src"]}
+            elif not mstart or mstart.get("src") not in COMPLETE_SOURCES:
+                v = self._cloud_value(did, code, midnight_ms(first), "month:" + mkey)
+                if v is not None and v <= value:
+                    mstart = {"value": v, "t": midnight_ms(first), "src": "cloud"}
+                else:
+                    in_month = sorted(k for k in days if k >= first.isoformat())
+                    d0 = days[in_month[0]]
+                    src = d0["start_src"] if in_month[0] == first.isoformat() else "local"
+                    mstart = {"value": d0["start"], "t": d0["start_t"], "src": src}
+            months[mkey] = mstart
+
+            # Keep about 13 months.
+            cutoff = (today - timedelta(days=400)).isoformat()
+            for k in [k for k in days if k < cutoff]:
+                del days[k]
+
+            self._save(force=new_day)
+            return self.summary(did, value, today)
+
+    def summary(self, did, value, today):
+        dev = self.data[did]
+        days = dev["days"]
+        day = days[today.isoformat()]
+        mstart = dev["months"][today.strftime("%Y-%m")]
+        hist = []
+        for k in sorted(days)[-35:]:
+            d = days[k]
+            nxt = days.get((date.fromisoformat(k) + timedelta(days=1)).isoformat())
+            is_today = k == today.isoformat()
+            if is_today:
+                kwh, complete = value - d["start"], False
+            elif nxt and nxt["start_src"] in COMPLETE_SOURCES:
+                kwh, complete = nxt["start"] - d["start"], d["start_src"] in COMPLETE_SOURCES
+            else:
+                kwh, complete = d.get("last", d["start"]) - d["start"], False
+            hist.append({"date": k, "kwh": round(max(0.0, kwh), 4), "complete": complete, "today": is_today})
+        return {
+            "code": dev["code"],
+            "today": {"kwh": round(max(0.0, value - day["start"]), 4), "since": day["start_t"],
+                      "complete": day["start_src"] in COMPLETE_SOURCES, "src": day["start_src"]},
+            "month": {"kwh": round(max(0.0, value - mstart["value"]), 4), "since": mstart["t"],
+                      "complete": mstart["src"] in COMPLETE_SOURCES, "src": mstart["src"]},
+            "days": hist,
+        }
+
+
+def attach_energy_log(snap, log, did):
+    energy = snap["metrics"].get("energy")
+    if not energy:
+        snap["energy_log"] = {"error": "อุปกรณ์นี้ไม่รายงานพลังงานสะสม"}
+    elif energy["code"] == "add_ele":
+        snap["energy_log"] = {"error": "อุปกรณ์รายงาน add_ele ซึ่งอาจไม่ใช่ยอดสะสม จึงคำนวณรายวันไม่ได้"}
+    else:
+        snap["energy_log"] = log.record(did, energy["code"], energy["value"])
+    return snap
+
+
 class CloudBackend:
     demo = False
 
@@ -335,6 +485,32 @@ class CloudBackend:
         self._spec = {}   # device id -> (expires, spec_map)
         self._snap = {}   # device id -> (fetched_monotonic, snapshot)
         self._lock = threading.Lock()
+        self.energy = EnergyLog(os.path.join(HERE, "energy_log.json"), self.reading_before)
+
+    def reading_before(self, did, code, at_ms):
+        """Latest cumulative reading in the 6 hours before at_ms, from Tuya report logs."""
+        meta = self._spec_map(did).get(code) or FALLBACK_SPEC.get(code) or {}
+        q = {"codes": code, "start_time": str(at_ms - 6 * 3600 * 1000), "end_time": str(at_ms), "size": "100"}
+        for path, extra in ((f"/v2.0/cloud/thing/{did}/report-logs", {}),
+                            (f"/v1.0/devices/{did}/logs", {"type": "7"})):
+            try:
+                r = self.client.get(path, {**q, **extra})
+            except TuyaError:
+                continue
+            logs = r if isinstance(r, list) else ((r or {}).get("logs") or [])
+            vals = []
+            for item in logs:
+                if item.get("code") == code:
+                    try:
+                        vals.append(float(item.get("value")))
+                    except (TypeError, ValueError):
+                        pass
+            if vals:
+                # Cumulative counter: the largest value is the last one before at_ms.
+                raw = max(vals)
+                scale = meta.get("scale", 0)
+                return normalize_unit(raw / (10 ** scale) if scale else raw, meta.get("unit", ""))[0]
+        return None
 
     def device_info(self, did):
         return first_ok(self.client, [(f"/v1.0/devices/{did}", None),
@@ -457,6 +633,7 @@ class CloudBackend:
                 return cached[1]
             info = self.device_info(did)
             snap = build_snapshot(info, self._spec_map(did), self._status(did, info))
+            attach_energy_log(snap, self.energy, did)
             self._snap[did] = (time.monotonic(), snap)
             return snap
 
@@ -468,6 +645,19 @@ class DemoBackend:
     def __init__(self):
         self._energy = {"demo-meter": 1234.567, "demo-plug": 12.345}
         self._last = {}
+        self.energy = EnergyLog(None)
+        # Two weeks of fake history so the cost chart has something to show.
+        today = date.today()
+        for did, per_day in (("demo-meter", 14.0), ("demo-plug", 1.6)):
+            days, reading = {}, self._energy[did] - per_day * 15
+            for n in range(14, 0, -1):
+                d = today - timedelta(days=n)
+                days[d.isoformat()] = {"start": round(reading, 3), "start_t": midnight_ms(d), "start_src": "midnight"}
+                reading += per_day * random.uniform(0.7, 1.3)
+            self._energy[did] = reading + per_day * 0.4
+            days[today.isoformat()] = {"start": round(reading, 3), "start_t": midnight_ms(today), "start_src": "midnight"}
+            self.energy.data[did] = {"code": "forward_energy_total" if did == "demo-meter" else "demo_total",
+                                     "days": days, "months": {}}
 
     def list_devices(self):
         return [
@@ -507,8 +697,15 @@ class DemoBackend:
                 {"code": "countdown_1", "value": 0},
             ]
             spec = {}
+            # A cumulative counter so the plug demo also gets the cost panel.
+            status.append({"code": "demo_total", "value": int(self._energy[did] * 1000)})
+            spec = {"demo_total": {"unit": "kWh", "scale": 3, "name": "Demo cumulative energy"}}
         info = next(d for d in self.list_devices() if d["id"] == did)
-        return build_snapshot(info, spec, status)
+        snap = build_snapshot(info, spec, status)
+        if did == "demo-plug":
+            e = snap["metrics"]["energy"]
+            snap["metrics"]["energy"] = {**e, "value": self._energy[did], "code": "demo_total"}
+        return attach_energy_log(snap, self.energy, did)
 
 
 def dedupe(devices):

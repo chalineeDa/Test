@@ -1,2 +1,4 @@
 config.json
 __pycache__/
+energy_log.json
+energy_log.json.tmp
