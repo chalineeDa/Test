@@ -113,6 +113,12 @@
   td.num { font-variant-numeric: tabular-nums; text-align: right; }
   th.num { text-align: right; }
   td code { font-size: 13px; }
+  tr.current td { font-weight: 600; }
+  @media (max-width: 640px) {
+    .col-detail { display: none; }
+    #unit-table th, #unit-table td { padding: 8px 6px; font-size: 13px; }
+  }
+  tfoot td { font-weight: 600; border-bottom: none; }
   td.raw { color: var(--text-2); font-size: 12px; word-break: break-all; max-width: 260px; }
   details summary { cursor: pointer; font-weight: 600; }
   details[open] summary { margin-bottom: 8px; }
@@ -222,20 +228,39 @@
         <div class="meta" id="cm-today">&nbsp;</div>
       </div>
       <div class="tile">
-        <div class="label">ค่าไฟเดือนนี้ (ถึงตอนนี้)</div>
+        <div class="label">ค่าไฟรอบบิลนี้ (ถึงตอนนี้)</div>
         <div class="value" id="c-month">–</div>
         <div class="meta" id="cm-month">&nbsp;</div>
       </div>
       <div class="tile">
-        <div class="label">ประมาณการทั้งเดือน</div>
+        <div class="label">ประมาณการทั้งรอบบิล</div>
         <div class="value" id="c-proj">–</div>
         <div class="meta" id="cm-proj">&nbsp;</div>
+      </div>
+      <div class="tile">
+        <div class="label">เฉลี่ยหน่วยละ (รอบนี้)</div>
+        <div class="value" id="c-avg">–</div>
+        <div class="meta" id="cm-avg">&nbsp;</div>
       </div>
       <div class="tile">
         <div class="label">ถ้าใช้ไฟเท่านี้ต่อเนื่อง</div>
         <div class="value" id="c-rate">–</div>
         <div class="meta" id="cm-rate">&nbsp;</div>
       </div>
+    </div>
+    <div class="card-head">
+      <h2>ค่าไฟต่อหน่วย รอบบิลนี้</h2>
+      <span class="muted small" id="unit-cycle-label"></span>
+    </div>
+    <div class="table-wrap" style="margin-bottom:20px">
+      <table id="unit-table">
+        <thead><tr>
+          <th>หน่วยที่</th><th class="num col-detail">ค่าพลังงาน</th><th class="num col-detail">+ Ft</th><th class="num" id="th-unit">รวม VAT (บาท/หน่วย)</th>
+          <th class="num">ใช้ไป (หน่วย)</th><th class="num">เป็นเงิน (บาท)</th>
+        </tr></thead>
+        <tbody id="unit-body"></tbody>
+        <tfoot id="unit-foot"></tfoot>
+      </table>
     </div>
     <div class="card-head">
       <h2>ค่าไฟรายวัน (บาท)</h2>
@@ -254,15 +279,17 @@
         <label>ค่า Ft (บาท/หน่วย)
           <input type="number" id="s-ft" step="0.0001" min="-5" max="5">
         </label>
+        <label>วันจดมิเตอร์ (วันที่)
+          <input type="number" id="s-cycle" step="1" min="1" max="31">
+        </label>
         <label class="check"><input type="checkbox" id="s-vat"> รวม VAT 7%</label>
         <label class="check"><input type="checkbox" id="s-service"> รวมค่าบริการรายเดือน</label>
       </div>
-      <div class="note" id="tariff-table"></div>
     </details>
     <div class="note">
       คิดตามอัตราขั้นบันไดของ PEA ที่ใช้ตั้งแต่บิลเดือนกันยายน 2569 บวกค่า Ft และ VAT ·
-      ค่าไฟรายวันคำนวณจากหน่วยที่ใช้สะสมในเดือนนั้น (ยิ่งใกล้สิ้นเดือน หน่วยละแพงขึ้นตามขั้น) บวกค่าบริการเฉลี่ยต่อวัน ·
-      ตัวเลขทั้งหมดเป็นค่าประมาณ บิลจริงนับตามรอบวันจดมิเตอร์ ไม่ใช่วันที่ 1 ของเดือน และค่า Ft เปลี่ยนทุก 4 เดือน
+      นับรอบบิลตั้งแต่วันจดมิเตอร์ถึงก่อนวันจดครั้งถัดไป ค่าไฟรายวันคิดจากหน่วยที่ใช้สะสมในรอบนั้น (ยิ่งใช้มาก หน่วยถัดไปยิ่งแพงตามขั้น) บวกค่าบริการเฉลี่ยต่อวัน ·
+      ตัวเลขทั้งหมดเป็นค่าประมาณ เวลาจดมิเตอร์จริงในวันนั้นอาจต่างจากเที่ยงคืน และค่า Ft เปลี่ยนทุก 4 เดือน
     </div>
   </section>
 
@@ -450,7 +477,7 @@
                tiers: [[200, 3.0000], [400, 4.1584], [Infinity, 4.3583]] },
   };
   const DEFAULT_FT = 0.1623; // ก.ย.–ธ.ค. 2569
-  const settings = Object.assign({ type: "1.1.2", ft: DEFAULT_FT, vat: true, service: true }, store.get("tariff", {}));
+  const settings = Object.assign({ type: "1.1.2", ft: DEFAULT_FT, vat: true, service: true, cycleDay: 16 }, store.get("tariff", {}));
 
   const tariff = () => TARIFFS[settings.type] || TARIFFS["1.1.2"];
   const vatMul = () => settings.vat ? 1.07 : 1;
@@ -464,7 +491,6 @@
     return total;
   }
   const tierRate = (cum) => tariff().tiers.find(([upTo]) => cum < upTo)[1];
-  const daysInMonth = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
   // Cost of `kwh` used on one day, given `before` kWh already used earlier in the month.
   function dayCost(before, kwh, dim) {
     const energy = energyCharge(before + kwh) - energyCharge(before);
@@ -479,78 +505,117 @@
   const dateFmt = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short" });
   const dayLabel = (iso) => { const [y, m, d] = iso.split("-").map(Number); return dateFmt.format(new Date(y, m - 1, d)); };
 
-  function renderTariffTable() {
+  const isoToDate = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); };
+  const toIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const clampDay = (y, m, day) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+  function cycleOf(d) {
+    let start = clampDay(d.getFullYear(), d.getMonth(), settings.cycleDay);
+    if (d < start) start = clampDay(d.getFullYear(), d.getMonth() - 1, settings.cycleDay);
+    const next = clampDay(start.getFullYear(), start.getMonth() + 1, settings.cycleDay);
+    return { start, next, days: Math.round((next - start) / 86400000) };
+  }
+  const unitRate = (base) => (base + settings.ft) * vatMul();
+
+  function renderTariffLabel() {
+    $("cost-tariff-label").textContent = `ประเภท ${settings.type} · Ft ${fmt(settings.ft * 100, 2)} สตางค์${settings.vat ? " · รวม VAT" : ""} · จดมิเตอร์วันที่ ${settings.cycleDay}`;
+    $("th-unit").textContent = settings.vat ? "รวม VAT (บาท/หน่วย)" : "บาท/หน่วย";
+  }
+
+  function renderUnitTable(cycleKwh, serviceShare, total) {
     const t = tariff();
     let prev = 0;
-    const rows = t.tiers.map(([upTo, rate]) => {
-      const r = `หน่วยที่ ${prev + 1}${upTo === Infinity ? " ขึ้นไป" : "–" + upTo} : ${rate.toFixed(4)} บาท`;
-      prev = upTo; return r;
-    });
-    $("tariff-table").textContent = `${t.label} · ${rows.join(" · ")} · ค่าบริการ ${t.service} บาท/เดือน · Ft ${settings.ft} บาท/หน่วย${settings.vat ? " · VAT 7%" : ""}`;
-    $("cost-tariff-label").textContent = `ประเภท ${settings.type} · Ft ${fmt(settings.ft * 100, 2)} สตางค์${settings.vat ? " · รวม VAT" : ""}`;
+    const rows = t.tiers.map(([upTo, base], i) => {
+      const used = Math.max(0, Math.min(cycleKwh, upTo) - prev);
+      const current = cycleKwh >= prev && cycleKwh < upTo;
+      const range = `${prev + 1}${upTo === Infinity ? " ขึ้นไป" : "–" + upTo}`;
+      prev = upTo;
+      return `<tr class="${current ? "current" : ""}">
+        <td>${esc(range)}${current ? " · ขั้นปัจจุบัน" : ""}</td>
+        <td class="num col-detail">${esc(base.toFixed(4))}</td>
+        <td class="num col-detail">${esc(settings.ft.toFixed(4))}</td>
+        <td class="num">${esc(unitRate(base).toFixed(4))}</td>
+        <td class="num">${esc(fmt(used, 2))}</td>
+        <td class="num">${esc(fmt(used * unitRate(base), 2))}</td>
+      </tr>`;
+    }).join("");
+    const service = settings.service
+      ? `<tr><td>ค่าบริการ ${t.service} บาท/รอบ (เฉลี่ยตามวันที่ผ่านไป${settings.vat ? " รวม VAT" : ""})</td><td class="col-detail" colspan="2"></td><td colspan="2"></td><td class="num">${esc(fmt(serviceShare, 2))}</td></tr>`
+      : "";
+    $("unit-body").innerHTML = rows + service;
+    $("unit-foot").innerHTML = `<tr><td>รวมรอบนี้ · เฉลี่ยหน่วยละ ${esc(cycleKwh > 0 ? fmt(total / cycleKwh, 2) : "–")} บาท</td><td class="col-detail" colspan="2"></td><td></td>
+      <td class="num">${esc(fmt(cycleKwh, 2))}</td><td class="num">${esc(fmt(total, 2))}</td></tr>`;
   }
 
   function renderCost(s) {
     const log = s && s.energy_log;
-    const err = !log ? "รอข้อมูล…" : log.error;
+    const err = !log ? "รอข้อมูล…" : log.error || (!log.cycle ? "รอข้อมูลรอบบิล…" : null);
     $("cost-error").hidden = !err;
     $("cost-error").textContent = err || "";
     $("cost-tiles").style.display = err ? "none" : "";
     $("chart-cost").style.display = err ? "none" : "";
-    renderTariffTable();
+    renderTariffLabel();
     if (err) return;
 
     const now = new Date();
-    const dim = daysInMonth(now);
-    const todayKwh = log.today.kwh, monthKwh = log.month.kwh;
-    const beforeToday = Math.max(0, monthKwh - todayKwh);
+    const cyc = { start: isoToDate(log.cycle.start), next: isoToDate(log.cycle.next) };
+    cyc.days = Math.round((cyc.next - cyc.start) / 86400000);
+    const todayKwh = log.today.kwh, cycleKwh = log.cycle.kwh;
+    const beforeToday = Math.max(0, cycleKwh - todayKwh);
+    const lastDay = new Date(cyc.next.getTime() - 86400000);
+    const rangeText = `${dateFmt.format(cyc.start)} – ${dateFmt.format(lastDay)}`;
 
-    $("c-today").textContent = baht(dayCost(beforeToday, todayKwh, dim));
+    $("c-today").textContent = baht(dayCost(beforeToday, todayKwh, cyc.days));
     $("cm-today").textContent = `${fmt(todayKwh, 2)} kWh · ` + (log.today.complete
       ? "ตั้งแต่ 00:00 น."
       : `ตั้งแต่ ${timeFmt.format(log.today.since).slice(0, 5)} น. (ไม่ครบวัน)`);
 
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const elapsedDays = (now - monthStart) / 86400000;
-    $("c-month").textContent = baht(monthCost(monthKwh, elapsedDays / dim));
-    $("cm-month").textContent = `${fmt(monthKwh, 1)} kWh · ` + (log.month.complete
-      ? `ตั้งแต่ 1 ${dateFmt.format(monthStart).split(" ")[1] || ""}`
-      : `ตั้งแต่ ${dateFmt.format(new Date(log.month.since))} (เริ่มเก็บข้อมูล)`);
+    const elapsed = Math.min(cyc.days, (now - cyc.start) / 86400000);
+    const cycleCost = monthCost(cycleKwh, elapsed / cyc.days);
+    $("c-month").textContent = baht(cycleCost);
+    $("cm-month").textContent = `${fmt(cycleKwh, 1)} kWh · ` + (log.cycle.complete
+      ? `รอบ ${rangeText}`
+      : `ตั้งแต่ ${dateFmt.format(new Date(log.cycle.since))} (เริ่มเก็บข้อมูล) · รอบ ${rangeText}`);
 
-    const trackedDays = (now - new Date(log.month.since)) / 86400000;
-    if (trackedDays >= 0.5) {
-      const projKwh = monthKwh / trackedDays * dim;
+    const tracked = (now - new Date(log.cycle.since)) / 86400000;
+    if (tracked >= 0.5) {
+      const projKwh = cycleKwh / tracked * cyc.days;
       $("c-proj").textContent = baht(monthCost(projKwh, 1));
-      $("cm-proj").textContent = `ประมาณ ${fmt(projKwh, 0)} kWh จากค่าเฉลี่ย ${fmt(monthKwh / trackedDays, 1)} kWh/วัน`;
+      $("cm-proj").textContent = `ประมาณ ${fmt(projKwh, 0)} kWh · เฉลี่ยหน่วยละ ${fmt(monthCost(projKwh, 1) / projKwh, 2)} บาท`;
     } else {
       $("c-proj").textContent = "–";
       $("cm-proj").textContent = "ต้องเก็บข้อมูลอย่างน้อยครึ่งวัน";
     }
 
+    const nextRate = unitRate(tierRate(cycleKwh));
+    $("c-avg").textContent = cycleKwh > 0 ? `฿${fmt(cycleCost / cycleKwh, 2)}` : "–";
+    $("cm-avg").textContent = `หน่วยถัดไปคิดหน่วยละ ${fmt(nextRate, 2)} บาท`;
+
     const p = s.metrics && s.metrics.power;
     if (p) {
-      const rate = (tierRate(monthKwh) + settings.ft) * vatMul();
-      $("c-rate").textContent = `${baht(p.value / 1000 * rate)}/ชม.`;
-      $("cm-rate").textContent = `${fmt(p.value / 1000, 2)} kW × หน่วยละ ${fmt(rate, 2)} บาท (ขั้นปัจจุบัน)`;
+      $("c-rate").textContent = `${baht(p.value / 1000 * nextRate)}/ชม.`;
+      $("cm-rate").textContent = `${fmt(p.value / 1000, 2)} kW × หน่วยละ ${fmt(nextRate, 2)} บาท`;
     }
 
-    // Daily costs: for the current month use the month baseline, earlier months sum what we have.
-    const days = log.days.slice(-14);
-    const localMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-    const rows = days.map((d) => ({ ...d }));
-    let remaining = monthKwh;
+    const serviceShare = settings.service ? tariff().service * (elapsed / cyc.days) * vatMul() : 0;
+    $("unit-cycle-label").textContent = `รอบ ${rangeText}`;
+    renderUnitTable(cycleKwh, serviceShare, cycleCost);
+
+    // Daily costs: the current cycle uses its baseline; older cycles sum the days we have.
+    const rows = log.days.slice(-14).map((d) => ({ ...d }));
+    const curStart = log.cycle.start;
+    let remaining = cycleKwh;
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i];
-      const [y, m] = r.date.split("-").map(Number);
-      const rdim = new Date(y, m, 0).getDate();
+      const c = cycleOf(isoToDate(r.date));
       let before;
-      if (r.date.slice(0, 7) === localMonth) {
+      if (r.date >= curStart) {
         remaining -= r.kwh;
         before = Math.max(0, remaining);
       } else {
-        before = log.days.filter((x) => x.date.slice(0, 7) === r.date.slice(0, 7) && x.date < r.date).reduce((a, x) => a + x.kwh, 0);
+        const cs = toIso(c.start);
+        before = log.days.filter((x) => x.date >= cs && x.date < r.date).reduce((a, x) => a + x.kwh, 0);
       }
-      r.cost = dayCost(before, r.kwh, rdim);
+      r.cost = dayCost(before, r.kwh, c.days);
     }
     costChart.update(rows);
   }
@@ -689,7 +754,7 @@
     if (!state.deviceId || state.busy) return;
     state.busy = true;
     try {
-      const s = await api("/api/device?id=" + encodeURIComponent(state.deviceId));
+      const s = await api("/api/device?id=" + encodeURIComponent(state.deviceId) + "&cycle_day=" + settings.cycleDay);
       const m = s.metrics || {};
       const point = { t: s.fetched_at, p: m.power?.value, v: m.voltage?.value, i: m.current?.value };
       const last = state.history[state.history.length - 1];
@@ -751,16 +816,20 @@
     $("s-ft").value = settings.ft;
     $("s-vat").checked = settings.vat;
     $("s-service").checked = settings.service;
-    const save = () => {
+    $("s-cycle").value = settings.cycleDay;
+    const save = (e) => {
       settings.type = $("s-type").value;
       const ft = parseFloat($("s-ft").value);
       settings.ft = Number.isFinite(ft) ? ft : DEFAULT_FT;
       settings.vat = $("s-vat").checked;
       settings.service = $("s-service").checked;
+      const cd = parseInt($("s-cycle").value, 10);
+      settings.cycleDay = Number.isFinite(cd) ? Math.min(31, Math.max(1, cd)) : 16;
+      $("s-cycle").value = settings.cycleDay;
       store.set("tariff", settings);
-      renderCost(state.last);
+      if (e && e.target.id === "s-cycle") poll(); else renderCost(state.last);
     };
-    ["s-type", "s-ft", "s-vat", "s-service"].forEach((id) => $(id).addEventListener("change", save));
+    ["s-type", "s-ft", "s-vat", "s-service", "s-cycle"].forEach((id) => $(id).addEventListener("change", save));
   }
 
   async function init() {

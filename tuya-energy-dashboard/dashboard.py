@@ -12,6 +12,7 @@ Demo data, no keys:     uv run dashboard.py --demo
 
 import argparse
 import base64
+import calendar
 import hashlib
 import hmac
 import json
@@ -338,6 +339,24 @@ def midnight_ms(d):
     return int(datetime(d.year, d.month, d.day).timestamp() * 1000)
 
 
+def _clamp_day(y, m, day):
+    return date(y, m, min(day, calendar.monthrange(y, m)[1]))
+
+
+def cycle_start(d, cycle_day):
+    """First day of the billing cycle that contains d (meter read on cycle_day each month)."""
+    start = _clamp_day(d.year, d.month, cycle_day)
+    if d < start:
+        y, m = (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+        start = _clamp_day(y, m, cycle_day)
+    return start
+
+
+def next_cycle_start(start, cycle_day):
+    y, m = (start.year, start.month + 1) if start.month < 12 else (start.year + 1, 1)
+    return _clamp_day(y, m, cycle_day)
+
+
 class EnergyLog:
     """
     Remembers the cumulative energy reading at the start of each day, so the
@@ -385,7 +404,7 @@ class EnergyLog:
         except Exception:
             return None
 
-    def record(self, did, code, value):
+    def record(self, did, code, value, cycle_day=1):
         with self._lock:
             now = datetime.now()
             today = now.date()
@@ -411,16 +430,16 @@ class EnergyLog:
                 if v is not None and v <= value:
                     day.update(start=v, start_t=midnight_ms(today), start_src="cloud")
 
-            # Month baseline.
-            first = today.replace(day=1)
-            mkey = first.strftime("%Y-%m")
-            months = dev.setdefault("months", {})
+            # Billing-cycle baseline.
+            first = cycle_start(today, cycle_day)
+            mkey = first.isoformat()
+            months = dev.setdefault("cycles", {})
             mstart = months.get(mkey)
             first_day = days.get(first.isoformat())
             if first_day and first_day["start_src"] in COMPLETE_SOURCES:
                 mstart = {"value": first_day["start"], "t": first_day["start_t"], "src": first_day["start_src"]}
             elif not mstart or mstart.get("src") not in COMPLETE_SOURCES:
-                v = self._cloud_value(did, code, midnight_ms(first), "month:" + mkey)
+                v = self._cloud_value(did, code, midnight_ms(first), "cycle:" + mkey)
                 if v is not None and v <= value:
                     mstart = {"value": v, "t": midnight_ms(first), "src": "cloud"}
                 else:
@@ -436,13 +455,14 @@ class EnergyLog:
                 del days[k]
 
             self._save(force=new_day)
-            return self.summary(did, value, today)
+            return self.summary(did, value, today, cycle_day)
 
-    def summary(self, did, value, today):
+    def summary(self, did, value, today, cycle_day):
         dev = self.data[did]
         days = dev["days"]
         day = days[today.isoformat()]
-        mstart = dev["months"][today.strftime("%Y-%m")]
+        first = cycle_start(today, cycle_day)
+        mstart = dev["cycles"][first.isoformat()]
         hist = []
         for k in sorted(days)[-35:]:
             d = days[k]
@@ -459,20 +479,22 @@ class EnergyLog:
             "code": dev["code"],
             "today": {"kwh": round(max(0.0, value - day["start"]), 4), "since": day["start_t"],
                       "complete": day["start_src"] in COMPLETE_SOURCES, "src": day["start_src"]},
-            "month": {"kwh": round(max(0.0, value - mstart["value"]), 4), "since": mstart["t"],
-                      "complete": mstart["src"] in COMPLETE_SOURCES, "src": mstart["src"]},
+            "cycle": {"kwh": round(max(0.0, value - mstart["value"]), 4), "since": mstart["t"],
+                      "complete": mstart["src"] in COMPLETE_SOURCES, "src": mstart["src"],
+                      "start": first.isoformat(), "next": next_cycle_start(first, cycle_day).isoformat(),
+                      "cycle_day": cycle_day},
             "days": hist,
         }
 
 
-def attach_energy_log(snap, log, did):
+def attach_energy_log(snap, log, did, cycle_day=1):
     energy = snap["metrics"].get("energy")
     if not energy:
         snap["energy_log"] = {"error": "อุปกรณ์นี้ไม่รายงานพลังงานสะสม"}
     elif energy["code"] == "add_ele":
         snap["energy_log"] = {"error": "อุปกรณ์รายงาน add_ele ซึ่งอาจไม่ใช่ยอดสะสม จึงคำนวณรายวันไม่ได้"}
     else:
-        snap["energy_log"] = log.record(did, energy["code"], energy["value"])
+        snap["energy_log"] = log.record(did, energy["code"], energy["value"], cycle_day)
     return snap
 
 
@@ -626,15 +648,15 @@ class CloudBackend:
             info.pop(k, None)  # not needed for diagnosis
         return out
 
-    def snapshot(self, did):
+    def snapshot(self, did, cycle_day=1):
         with self._lock:
-            cached = self._snap.get(did)
+            cached = self._snap.get((did, cycle_day))
             if cached and time.monotonic() - cached[0] < MIN_FETCH_SECONDS:
                 return cached[1]
             info = self.device_info(did)
             snap = build_snapshot(info, self._spec_map(did), self._status(did, info))
-            attach_energy_log(snap, self.energy, did)
-            self._snap[did] = (time.monotonic(), snap)
+            attach_energy_log(snap, self.energy, did, cycle_day)
+            self._snap[(did, cycle_day)] = (time.monotonic(), snap)
             return snap
 
 
@@ -649,15 +671,15 @@ class DemoBackend:
         # Two weeks of fake history so the cost chart has something to show.
         today = date.today()
         for did, per_day in (("demo-meter", 14.0), ("demo-plug", 1.6)):
-            days, reading = {}, self._energy[did] - per_day * 15
-            for n in range(14, 0, -1):
+            days, reading = {}, self._energy[did] - per_day * 41
+            for n in range(40, 0, -1):
                 d = today - timedelta(days=n)
                 days[d.isoformat()] = {"start": round(reading, 3), "start_t": midnight_ms(d), "start_src": "midnight"}
                 reading += per_day * random.uniform(0.7, 1.3)
             self._energy[did] = reading + per_day * 0.4
             days[today.isoformat()] = {"start": round(reading, 3), "start_t": midnight_ms(today), "start_src": "midnight"}
             self.energy.data[did] = {"code": "forward_energy_total" if did == "demo-meter" else "demo_total",
-                                     "days": days, "months": {}}
+                                     "days": days, "cycles": {}}
 
     def list_devices(self):
         return [
@@ -667,7 +689,7 @@ class DemoBackend:
              "product_name": "Demo smart plug", "online": True, "meter_like": True},
         ]
 
-    def snapshot(self, did):
+    def snapshot(self, did, cycle_day=1):
         now = time.time()
         base = 850 if did == "demo-meter" else 95
         swing = 420 if did == "demo-meter" else 60
@@ -705,7 +727,7 @@ class DemoBackend:
         if did == "demo-plug":
             e = snap["metrics"]["energy"]
             snap["metrics"]["energy"] = {**e, "value": self._energy[did], "code": "demo_total"}
-        return attach_energy_log(snap, self.energy, did)
+        return attach_energy_log(snap, self.energy, did, cycle_day)
 
 
 def dedupe(devices):
@@ -755,11 +777,16 @@ def make_handler(backend, cfg):
                         self._send(200, json.dumps(backend.debug(did), ensure_ascii=False, indent=2),
                                    "application/json; charset=utf-8")
                 elif url.path == "/api/device":
-                    did = (parse_qs(url.query).get("id") or [""])[0].strip()
+                    qs = parse_qs(url.query)
+                    did = (qs.get("id") or [""])[0].strip()
+                    try:
+                        cycle_day = min(31, max(1, int((qs.get("cycle_day") or ["1"])[0])))
+                    except ValueError:
+                        cycle_day = 1
                     if not did:
                         self._json(400, {"error": "ต้องระบุ id"})
                     else:
-                        self._json(200, backend.snapshot(did))
+                        self._json(200, backend.snapshot(did, cycle_day))
                 else:
                     self._json(404, {"error": "not found"})
             except TuyaError as e:
