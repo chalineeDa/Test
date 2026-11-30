@@ -72,7 +72,7 @@ ssh -i "$env:USERPROFILE\.ssh\oracle.key" ubuntu@IP
 
 ```bash
 cd ~/dashboard
-bash deploy/setup-oracle.sh
+bash deploy/setup-server.sh
 ```
 
 ใช้เวลาประมาณ 2–3 นาที เมื่อเสร็จจะแสดงผลแบบนี้
@@ -107,7 +107,7 @@ rm ~/dashboard/config.json
 | ดูสถานะ | `sudo systemctl status tuya-dashboard` |
 | ดู log สด | `sudo journalctl -u tuya-dashboard -f` |
 | แก้คีย์ / รหัสผ่าน | `sudo nano /opt/tuya-dashboard/config.json` แล้ว `sudo systemctl restart tuya-dashboard` |
-| อัปเดตโปรแกรม | อัปโหลด `dashboard.py` / `dashboard.html` ใหม่ไปที่ `~/dashboard` (ข้อ 5) แล้วรัน `bash deploy/setup-oracle.sh` อีกครั้ง (คีย์และรหัสผ่านเดิมไม่หาย) |
+| อัปเดตโปรแกรม | อัปโหลด `dashboard.py` / `dashboard.html` ใหม่ไปที่ `~/dashboard` (ข้อ 5) แล้วรัน `bash deploy/setup-server.sh` อีกครั้ง (คีย์และรหัสผ่านเดิมไม่หาย) |
 
 ## แก้ปัญหา
 

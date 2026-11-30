@@ -44,8 +44,11 @@
 
 ## รันบนเซิร์ฟเวอร์ฟรีตลอด 24 ชม.
 
-ดูคู่มือ [deploy/ORACLE-TH.md](deploy/ORACLE-TH.md) สำหรับติดตั้งบน Oracle Cloud Always Free
-มีสคริปต์ติดตั้งให้ ตั้ง HTTPS (Caddy + sslip.io) รหัสผ่าน และให้รันเองตอนเปิดเครื่อง
+- Google Cloud e2-micro (Free Tier): [deploy/GCP-TH.md](deploy/GCP-TH.md)
+- Oracle Cloud Always Free: [deploy/ORACLE-TH.md](deploy/ORACLE-TH.md)
+
+ทั้งสองแบบใช้สคริปต์ `deploy/setup-server.sh` ตัวเดียวกัน ซึ่งตั้ง HTTPS (Caddy + sslip.io) รหัสผ่าน
+และให้โปรแกรมรันเองตอนเปิดเครื่อง
 
 สั่งจาก command line ได้: `uv run dashboard.py --port 9000 --no-browser`
 
