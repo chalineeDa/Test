@@ -171,6 +171,11 @@
       <div class="value" id="v-energy">–</div>
       <div class="meta" id="m-energy">&nbsp;</div>
     </div>
+    <div class="tile" id="tile-b" hidden>
+      <div class="label">ช่อง B</div>
+      <div class="value" id="v-power-b">–</div>
+      <div class="meta" id="m-power-b">&nbsp;</div>
+    </div>
     <div class="tile" id="tile-pf" hidden>
       <div class="label">Power factor</div>
       <div class="value" id="v-pf">–</div>
@@ -221,6 +226,7 @@
     ค่าจะเปลี่ยนเมื่ออุปกรณ์ส่งข้อมูลขึ้น Tuya Cloud ปลั๊กหลายรุ่นส่งเฉพาะตอนค่าเปลี่ยนเกินเกณฑ์ ค่าบนหน้านี้จึงอาจไม่ขยับทุกรอบที่ดึง ·
     แพ็กเกจ Trial มีโควตาจำนวนครั้งเรียก API ต่อเดือน หน้านี้หยุดดึงข้อมูลเองเมื่อสลับไปแท็บอื่น ถ้าเปิดทิ้งไว้นานให้ตั้งเป็น 30 วินาทีหรือ 1 นาที ·
     ประวัติกราฟเก็บไว้ในเบราว์เซอร์นี้เท่านั้น
+    <span id="debug-wrap" hidden> · <a id="debug-link" href="#" target="_blank" rel="noopener">ดูคำตอบดิบจาก Tuya (debug)</a></span>
   </footer>
 </div>
 
@@ -412,6 +418,15 @@
         : `รหัส ${m.energy.code}`;
     } else { setValue("v-energy"); $("m-energy").textContent = "ไม่มีข้อมูล"; }
 
+    $("tile-b").hidden = !m.power_b;
+    if (m.power_b) {
+      setValue("v-power-b", m.power_b.value, "W", powerDigits(m.power_b.value));
+      $("m-power-b").textContent = [
+        m.current_b ? `${fmt(m.current_b.value, 2)} A` : "",
+        m.energy_b ? `${fmt(m.energy_b.value, 2)} ${m.energy_b.unit || "kWh"}` : "",
+      ].filter(Boolean).join(" · ") || `รหัส ${m.power_b.code}`;
+    }
+
     $("tile-pf").hidden = !m.pf;
     if (m.pf) { setValue("v-pf", m.pf.value, "", 2); $("m-pf").textContent = `รหัส ${m.pf.code}`; }
 
@@ -420,7 +435,7 @@
       const shown = isNum ? new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 }).format(r.value) : r.value;
       const raw = typeof r.raw === "object" ? JSON.stringify(r.raw) : r.raw;
       return `<tr><td><code>${esc(r.code)}</code></td><td>${esc(r.name)}</td><td class="${isNum ? "num" : ""}">${esc(shown)}</td><td>${esc(r.unit)}</td><td class="raw">${esc(raw)}</td></tr>`;
-    }).join("") || `<tr><td colspan="5" class="muted">อุปกรณ์ไม่ได้รายงานค่าใดๆ</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="muted">Tuya Cloud ไม่ส่งค่าของอุปกรณ์นี้มา · ${state.demo ? "" : `<a href="/api/debug?id=${encodeURIComponent(state.deviceId)}" target="_blank" rel="noopener">เปิดหน้า debug</a>`}</td></tr>`;
   }
 
   function renderHistory() {
@@ -472,6 +487,8 @@
   function selectDevice(id) {
     state.deviceId = id;
     store.set("device", id);
+    $("debug-wrap").hidden = !!state.demo;
+    $("debug-link").href = "/api/debug?id=" + encodeURIComponent(id);
     const cutoff = Date.now() - 24 * 3600 * 1000;
     state.history = (store.get("hist:" + id, []) || []).filter((p) => p && p.t > cutoff);
     renderHistory();

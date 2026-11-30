@@ -50,11 +50,16 @@ FALLBACK_SPEC = {
 }
 
 METRIC_CODES = {
-    "power": ["cur_power", "power", "active_power", "total_power", "phase_a.power"],
-    "voltage": ["cur_voltage", "voltage", "phase_a.voltage"],
-    "current": ["cur_current", "current", "phase_a.current"],
-    "energy": ["add_ele", "forward_energy_total", "total_forward_energy", "energy"],
-    "pf": ["power_factor", "pf"],
+    "power": ["cur_power", "power", "active_power", "total_power", "power_a", "phase_a.power"],
+    "voltage": ["cur_voltage", "voltage", "voltage_a", "phase_a.voltage"],
+    "current": ["cur_current", "current", "current_a", "phase_a.current"],
+    "energy": ["add_ele", "forward_energy_total", "total_forward_energy", "energy",
+               "energy_forword_a", "energy_forward_a", "forward_energy_a"],
+    "pf": ["power_factor", "power_factor_a", "pf"],
+    # Second channel of dual-channel meters.
+    "power_b": ["power_b"],
+    "current_b": ["current_b"],
+    "energy_b": ["energy_forword_b", "energy_forward_b", "forward_energy_b"],
 }
 PHASE_CODES = ("phase_a", "phase_b", "phase_c")
 SWITCH_CODES = ("switch", "switch_1")
@@ -220,6 +225,29 @@ def parse_spec(spec):
     return out
 
 
+def parse_model(result):
+    """Thing model (v2.0) -> same shape as parse_spec. Used when specifications are empty."""
+    out = {}
+    model = (result or {}).get("model") if isinstance(result, dict) else None
+    if isinstance(model, str):
+        try:
+            model = json.loads(model)
+        except ValueError:
+            return out
+    for service in (model or {}).get("services") or []:
+        for prop in service.get("properties") or []:
+            code, ts = prop.get("code"), prop.get("typeSpec") or {}
+            if not code or code in out:
+                continue
+            try:
+                scale = int(ts.get("scale") or 0)
+            except (TypeError, ValueError):
+                scale = 0
+            out[code] = {"type": ts.get("type", ""), "unit": ts.get("unit", "") or "",
+                         "scale": scale, "name": prop.get("name", "") or ""}
+    return out
+
+
 def normalize_unit(value, unit):
     """Bring current to A, power to W; leave the rest alone."""
     u = (unit or "").strip().lower()
@@ -370,8 +398,55 @@ class CloudBackend:
             spec_map = parse_spec(spec)
         except TuyaError:
             spec_map = {}
+        try:
+            # Non-standard devices often have an empty specification; the thing
+            # model still carries unit and scale for every DP.
+            for code, meta in parse_model(self.client.get(f"/v2.0/cloud/thing/{did}/model")).items():
+                spec_map.setdefault(code, meta)
+        except TuyaError:
+            pass
         self._spec[did] = (now + SPEC_TTL_SECONDS, spec_map)
         return spec_map
+
+    def _status(self, did, info):
+        try:
+            status = first_ok(self.client, [(f"/v1.0/devices/{did}/status", None),
+                                            (f"/v1.0/iot-03/devices/{did}/status", None)])
+        except TuyaError:
+            status = None
+        if not status:
+            # Standard-instruction status is empty for devices whose DPs aren't
+            # mapped; shadow properties return the raw DP codes instead.
+            try:
+                shadow = self.client.get(f"/v2.0/cloud/thing/{did}/shadow/properties") or {}
+                status = [{"code": p.get("code"), "value": p.get("value")}
+                          for p in shadow.get("properties") or [] if p.get("code")]
+            except TuyaError:
+                status = None
+        if not status and isinstance((info or {}).get("status"), list):
+            status = info["status"]
+        return status or []
+
+    def debug(self, did):
+        """Raw answers from every endpoint, to diagnose missing values."""
+        calls = [
+            ("info", f"/v1.0/devices/{did}"),
+            ("status", f"/v1.0/devices/{did}/status"),
+            ("status_iot03", f"/v1.0/iot-03/devices/{did}/status"),
+            ("shadow", f"/v2.0/cloud/thing/{did}/shadow/properties"),
+            ("spec", f"/v1.0/devices/{did}/specifications"),
+            ("model", f"/v2.0/cloud/thing/{did}/model"),
+        ]
+        out = {}
+        for name, path in calls:
+            try:
+                out[name] = {"path": path, "ok": True, "result": self.client.get(path)}
+            except TuyaError as e:
+                out[name] = {"path": path, "ok": False, "error": str(e)}
+        info = (out["info"].get("result") or {}) if out["info"]["ok"] else {}
+        for k in ("local_key", "ip", "lat", "lon", "uid", "owner_id"):
+            info.pop(k, None)  # not needed for diagnosis
+        return out
 
     def snapshot(self, did):
         with self._lock:
@@ -379,9 +454,7 @@ class CloudBackend:
             if cached and time.monotonic() - cached[0] < MIN_FETCH_SECONDS:
                 return cached[1]
             info = self.device_info(did)
-            status = first_ok(self.client, [(f"/v1.0/devices/{did}/status", None),
-                                            (f"/v1.0/iot-03/devices/{did}/status", None)])
-            snap = build_snapshot(info, self._spec_map(did), status)
+            snap = build_snapshot(info, self._spec_map(did), self._status(did, info))
             self._snap[did] = (time.monotonic(), snap)
             return snap
 
@@ -475,6 +548,13 @@ def make_handler(backend, cfg):
                                      "min_interval": MIN_FETCH_SECONDS})
                 elif url.path == "/api/devices":
                     self._json(200, {"devices": backend.list_devices()})
+                elif url.path == "/api/debug":
+                    did = (parse_qs(url.query).get("id") or [""])[0].strip()
+                    if backend.demo or not did:
+                        self._json(400, {"error": "ใช้ได้เฉพาะโหมดข้อมูลจริง และต้องระบุ ?id=<device id>"})
+                    else:
+                        self._send(200, json.dumps(backend.debug(did), ensure_ascii=False, indent=2),
+                                   "application/json; charset=utf-8")
                 elif url.path == "/api/device":
                     did = (parse_qs(url.query).get("id") or [""])[0].strip()
                     if not did:
