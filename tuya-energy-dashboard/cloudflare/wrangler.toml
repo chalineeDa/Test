@@ -1,0 +1,25 @@
+name = "tuya-dashboard"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# dashboard.html is shared with the Python version (one folder up).
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true
+
+# Record meter readings every 10 minutes (this also fires at 00:00 Bangkok time).
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+TUYA_API_ENDPOINT = "https://openapi.tuyaus.com"
+DASHBOARD_USER = "admin"
+DEVICE_IDS = ""
+TZ_OFFSET_MINUTES = "420"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tuya-dashboard"
+database_id = "PASTE_DATABASE_ID_HERE"

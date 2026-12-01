@@ -44,6 +44,7 @@
 
 ## รันบนเซิร์ฟเวอร์ฟรีตลอด 24 ชม.
 
+- **Cloudflare Workers (ฟรี ไม่ต้องใช้บัตร แนะนำ):** [cloudflare/CLOUDFLARE-TH.md](cloudflare/CLOUDFLARE-TH.md) เขียนส่วนเซิร์ฟเวอร์ใหม่เป็น JavaScript ใช้ `dashboard.html` ตัวเดียวกัน
 - Google Cloud e2-micro (Free Tier): [deploy/GCP-TH.md](deploy/GCP-TH.md)
 - Oracle Cloud Always Free: [deploy/ORACLE-TH.md](deploy/ORACLE-TH.md)
 
