@@ -48,13 +48,19 @@ npx wrangler login
 
 ```powershell
 npx wrangler d1 create tuya-dashboard
-$id = (npx wrangler d1 list --json | ConvertFrom-Json | Where-Object name -eq "tuya-dashboard").uuid
-$id
-$t = [IO.File]::ReadAllText("$PWD\wrangler.toml"); [IO.File]::WriteAllText("$PWD\wrangler.toml", $t.Replace("PASTE_DATABASE_ID_HERE", $id))
 ```
 
-บรรทัดที่ 3 (`$id`) ต้องแสดงรหัสยาวๆ เช่น `a1b2c3d4-....` ถ้าว่างเปล่า ให้หยุดแล้วส่งข้อความที่ขึ้นมาให้ดู
-(คำสั่ง `d1 create` จะแสดงตัวอย่าง config มาด้วย ไม่ต้องคัดลอก คำสั่งบรรทัดที่ 4 ใส่ให้แล้ว)
+คำสั่งนี้จะแสดงบรรทัด `database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"` ให้คัดลอกรหัสในเครื่องหมายคำพูด
+(ดูย้อนหลังได้ด้วย `npx wrangler d1 list` ในคอลัมน์ uuid) แล้วรัน (แทน `วางรหัสตรงนี้` ด้วยรหัสที่คัดลอกมา):
+
+```powershell
+$id = "วางรหัสตรงนี้"
+$t = [IO.File]::ReadAllText("$PWD\wrangler.toml"); [IO.File]::WriteAllText("$PWD\wrangler.toml", ($t -replace 'database_id = ".*"', "database_id = `"$id`""))
+Select-String database_id wrangler.toml
+```
+
+บรรทัดสุดท้ายต้องแสดง `database_id = "..."` ที่มีรหัสครบ
+(หรือเปิดไฟล์ด้วย `notepad wrangler.toml` แล้วแก้บรรทัด `database_id` เองก็ได้)
 
 ## 6. ส่งโปรแกรมขึ้น Cloudflare
 
@@ -107,7 +113,7 @@ npx wrangler d1 execute tuya-dashboard --remote --file=import.sql
 | ดู log สด | `npx wrangler tail` |
 
 เวลาอัปเดตโปรแกรม ห้ามเขียนทับไฟล์ `wrangler.toml` ที่มี database_id แล้ว
-ถ้าเผลอเขียนทับ ให้รันคำสั่งบรรทัดที่ 2 และ 4 ในขั้นตอนที่ 5 ซ้ำ
+ถ้าเผลอเขียนทับ ให้รันคำสั่งชุดที่สองในขั้นตอนที่ 5 ซ้ำ (ใช้รหัสจาก `npx wrangler d1 list`)
 
 ## แก้ปัญหา
 
@@ -117,7 +123,7 @@ npx wrangler d1 execute tuya-dashboard --remote --file=import.sql
 | แถบเหลือง "ยังไม่ได้ตั้ง TUYA_ACCESS_ID" | ทำขั้นตอนที่ 7 ให้ครบทั้ง 3 คำสั่ง |
 | `npx` ไม่รู้จักคำสั่ง | ปิด PowerShell แล้วเปิดใหม่หลังติดตั้ง Node.js |
 | ขึ้น `running scripts is disabled` | รัน `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` แล้วลองใหม่ |
-| deploy แล้วขึ้น error เรื่อง `database_id` | ทำขั้นตอนที่ 5 บรรทัดที่ 2–4 ใหม่ |
+| deploy แล้วขึ้น error เรื่อง `database_id` | ทำคำสั่งชุดที่สองในขั้นตอนที่ 5 ใหม่ |
 | ค่าไม่ตรงกับแอป หรือการ์ดว่าง | เปิดลิงก์ "ดูคำตอบดิบจาก Tuya (debug)" ท้ายหน้า แล้วส่งให้ดู |
 
 ## ข้อควรรู้
